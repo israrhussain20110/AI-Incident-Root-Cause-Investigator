@@ -1,0 +1,165 @@
+"""
+AI Incident Root Cause Investigator — FastAPI Application Entry Point.
+"""
+
+from __future__ import annotations
+
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import structlog
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from config import settings
+
+
+# ── Structured logging ───────────────────────────────────────────────────
+
+structlog.configure(
+    processors=[
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.dev.ConsoleRenderer()
+        if settings.log_level == "debug"
+        else structlog.processors.JSONRenderer(),
+    ],
+    wrapper_class=structlog.make_filtering_bound_logger(
+        {"debug": 10, "info": 20, "warning": 30, "error": 40}.get(
+            settings.log_level, 20
+        )
+    ),
+)
+
+logger = structlog.get_logger()
+
+
+# ── Lifespan ─────────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Startup / shutdown lifecycle."""
+    logger.info("starting_up", version="1.0.0")
+
+    # Ensure data directory exists
+    settings.data_dir
+
+    # Initialize database tables
+    from database import init_db
+    await init_db()
+    logger.info("database_initialized")
+
+    yield
+
+    logger.info("shutting_down")
+
+
+# ── App ──────────────────────────────────────────────────────────────────
+
+app = FastAPI(
+    title="AI Incident Root Cause Investigator",
+    description=(
+        "AI-powered system for engineering teams that ingests logs, Git commits, "
+        "and monitoring alerts, reconstructs event timelines, and suggests "
+        "probable root causes using NLP and RAG."
+    ),
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+# CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ── Routers ──────────────────────────────────────────────────────────────
+
+from routers.health import router as health_router
+from routers.incidents import router as incidents_router
+from routers.ingestion import router as ingestion_router
+from routers.analysis import router as analysis_router
+
+app.include_router(health_router)
+app.include_router(incidents_router, prefix="/api/v1")
+app.include_router(ingestion_router, prefix="/api/v1")
+app.include_router(analysis_router, prefix="/api/v1")
+
+
+# ── Task status endpoint ─────────────────────────────────────────────────
+
+from services.task_queue import task_queue
+
+
+@app.get("/api/v1/tasks/{task_id}")
+async def get_task_status(task_id: str) -> dict:
+    """Poll background task status."""
+    info = task_queue.get_status(task_id)
+    if not info:
+        return JSONResponse(status_code=404, content={"error": "Task not found"})
+    return info.to_dict()
+
+
+# ── Incident resolution with memory loop ──────────────────────────────────
+
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+from database import get_db
+
+
+@app.post("/api/v1/incidents/{incident_id}/resolve-and-learn")
+async def resolve_and_learn(
+    incident_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Resolve incident AND trigger the memory learning loop."""
+    from sqlalchemy import select
+    from models.incident import Incident, IncidentStatus
+    from services.embedding_service import EmbeddingService
+    from services.vector_store import get_vector_store
+    from services.incident_summarizer import IncidentSummarizer
+    from datetime import datetime, timezone
+
+    result = await db.execute(
+        select(Incident).where(Incident.id == incident_id)
+    )
+    incident = result.scalar_one_or_none()
+    if not incident:
+        return JSONResponse(status_code=404, content={"error": "Incident not found"})
+
+    incident.status = IncidentStatus.RESOLVED
+    incident.resolved_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    # Trigger memory loop
+    summarizer = IncidentSummarizer(
+        embedding_service=EmbeddingService(),
+        vector_store=get_vector_store(),
+    )
+    postmortem = await summarizer.summarize_and_store(db, incident_id)
+
+    return {
+        "status": "resolved",
+        "incident_id": incident_id,
+        "postmortem": postmortem,
+        "message": "Incident resolved and postmortem stored in knowledge base.",
+    }
+
+
+# ── Root ─────────────────────────────────────────────────────────────────
+
+@app.get("/")
+async def root() -> dict:
+    return {
+        "name": "AI Incident Root Cause Investigator",
+        "version": "1.0.0",
+        "docs": "/docs",
+        "health": "/health",
+    }

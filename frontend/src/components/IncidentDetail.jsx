@@ -1,0 +1,136 @@
+import { useState, useEffect, useCallback } from 'react';
+import { api } from '../api';
+import TimelineView from './TimelineView';
+import HypothesisPanel from './HypothesisPanel';
+import IngestionPanel from './IngestionPanel';
+
+export default function IncidentDetail({ incidentId }) {
+    const [incident, setIncident] = useState(null);
+    const [tab, setTab] = useState('timeline');
+    const [loading, setLoading] = useState(true);
+    const [analyzing, setAnalyzing] = useState(false);
+    const [analysisMsg, setAnalysisMsg] = useState('');
+
+    const load = useCallback(async () => {
+        setLoading(true);
+        try {
+            const data = await api.getIncident(incidentId);
+            setIncident(data);
+        } catch (e) {
+            console.error(e);
+        } finally {
+            setLoading(false);
+        }
+    }, [incidentId]);
+
+    useEffect(() => { load(); }, [load]);
+
+    const triggerAnalysis = async () => {
+        setAnalyzing(true);
+        setAnalysisMsg('Queuing analysis...');
+        try {
+            const res = await api.triggerAnalysis(incidentId);
+            setAnalysisMsg('Analysis running...');
+
+            // Poll for completion
+            const poll = async () => {
+                const status = await api.getTaskStatus(res.task_id);
+                if (status.status === 'completed') {
+                    setAnalysisMsg('Analysis complete!');
+                    setAnalyzing(false);
+                    setTab('hypotheses');
+                    load();
+                } else if (status.status === 'failed') {
+                    setAnalysisMsg(`Analysis failed: ${status.error || 'Unknown error'}`);
+                    setAnalyzing(false);
+                } else {
+                    setTimeout(poll, 2000);
+                }
+            };
+            setTimeout(poll, 2000);
+        } catch (e) {
+            setAnalysisMsg(`Error: ${e.message}`);
+            setAnalyzing(false);
+        }
+    };
+
+    if (loading) {
+        return <div className="empty-state"><div className="spinner" style={{ margin: '0 auto' }} /></div>;
+    }
+
+    if (!incident) {
+        return <div className="empty-state"><h3>Incident not found</h3></div>;
+    }
+
+    const hasData = incident.log_count > 0 || incident.commit_count > 0 || incident.alert_count > 0;
+
+    return (
+        <div>
+            {/* Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24, flexWrap: 'wrap', gap: 16 }}>
+                <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 8 }}>
+                        <span className={`badge badge-${incident.severity.toLowerCase()}`}>{incident.severity}</span>
+                        <span className={`badge badge-${incident.status}`}>{incident.status}</span>
+                    </div>
+                    <h1>{incident.title}</h1>
+                    {incident.description && (
+                        <p style={{ color: 'var(--text-secondary)', marginTop: 8, maxWidth: 600 }}>{incident.description}</p>
+                    )}
+                    <div style={{ display: 'flex', gap: 20, marginTop: 12, fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                        <span>📄 {incident.log_count} logs</span>
+                        <span>📦 {incident.commit_count} commits</span>
+                        <span>🔔 {incident.alert_count} alerts</span>
+                        <span>🕐 {new Date(incident.created_at).toLocaleString()}</span>
+                    </div>
+                </div>
+                <div style={{ display: 'flex', gap: 10 }}>
+                    <button
+                        className="btn btn-primary"
+                        disabled={!hasData || analyzing}
+                        onClick={triggerAnalysis}
+                    >
+                        {analyzing ? (
+                            <><div className="spinner" /> {analysisMsg}</>
+                        ) : (
+                            '🧠 Analyze Root Cause'
+                        )}
+                    </button>
+                </div>
+            </div>
+
+            {analysisMsg && !analyzing && (
+                <div style={{
+                    padding: '10px 16px',
+                    borderRadius: 'var(--radius-sm)',
+                    marginBottom: 16,
+                    background: analysisMsg.includes('complete') ? 'var(--success-bg)' : 'var(--p1-bg)',
+                    color: analysisMsg.includes('complete') ? 'var(--success)' : 'var(--p1)',
+                    fontSize: '0.85rem',
+                }}>
+                    {analysisMsg}
+                </div>
+            )}
+
+            {/* Tabs */}
+            <div className="tabs">
+                {['timeline', 'hypotheses', 'ingest'].map((t) => (
+                    <button
+                        key={t}
+                        className={`tab ${tab === t ? 'active' : ''}`}
+                        onClick={() => setTab(t)}
+                    >
+                        {t === 'timeline' && '📊 Timeline'}
+                        {t === 'hypotheses' && '🎯 Hypotheses'}
+                        {t === 'ingest' && '📥 Ingest Data'}
+                    </button>
+                ))}
+            </div>
+
+            {/* Tab Content */}
+            {tab === 'timeline' && <TimelineView incidentId={incidentId} />}
+            {tab === 'hypotheses' && <HypothesisPanel incidentId={incidentId} />}
+            {tab === 'ingest' && <IngestionPanel incidentId={incidentId} onIngested={load} />}
+        </div>
+    );
+}
