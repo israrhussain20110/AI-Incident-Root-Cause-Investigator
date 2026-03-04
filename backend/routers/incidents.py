@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -115,13 +115,14 @@ async def resolve_incident(
     return _to_response(incident, await _get_counts(db, incident_id))
 
 
-@router.delete("/{incident_id}", status_code=204)
+@router.delete("/{incident_id}")
 async def delete_incident(
     incident_id: str,
     db: AsyncSession = Depends(get_db),
-) -> None:
+) -> Response:
     incident = await _get_or_404(db, incident_id)
     await db.delete(incident)
+    return Response(status_code=204)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────
