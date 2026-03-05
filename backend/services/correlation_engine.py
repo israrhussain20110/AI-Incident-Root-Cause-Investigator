@@ -6,7 +6,7 @@ Produces ranked candidates with transparent, explainable scores.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import structlog
@@ -119,9 +119,10 @@ class CorrelationEngine:
         error_clusters = [c for c in log_clusters if c.get("severity") in ("ERROR", "FATAL", "CRITICAL")]
         for alert in alerts:
             for cluster in error_clusters:
-                cluster_ts = cluster.get("timestamp")
-                if cluster_ts and alert.timestamp < cluster_ts:
-                    delta = (cluster_ts - alert.timestamp).total_seconds()
+                cluster_ts = self._ensure_aware(cluster.get("timestamp"))
+                alert_ts = self._ensure_aware(alert.timestamp)
+                if cluster_ts and alert_ts and alert_ts < cluster_ts:
+                    delta = (cluster_ts - alert_ts).total_seconds()
                     if 0 < delta <= 600:
                         cand = self._get_or_create_candidate(
                             candidates, alert.id, "alert",
@@ -235,3 +236,12 @@ class CorrelationEngine:
                 source_id, source_type, title, description
             )
         return candidates[source_id]
+
+    @staticmethod
+    def _ensure_aware(dt: Optional[datetime]) -> Optional[datetime]:
+        """Ensure a datetime is timezone-aware (default to UTC if naive)."""
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
