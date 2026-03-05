@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+import asyncio
 
-from database import get_db
+from database import get_db, async_session_factory
 from models.incident import Incident, IncidentStatus
 from models.hypothesis import RootCauseHypothesis
 from schemas.hypothesis import (
@@ -18,6 +19,30 @@ from schemas.hypothesis import (
 from services.task_queue import task_queue
 
 router = APIRouter(prefix="/incidents/{incident_id}", tags=["analysis"])
+
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: dict[str, list[WebSocket]] = {}
+
+    async def connect(self, ws: WebSocket, incident_id: str):
+        await ws.accept()
+        if incident_id not in self.active_connections:
+            self.active_connections[incident_id] = []
+        self.active_connections[incident_id].append(ws)
+
+    def disconnect(self, ws: WebSocket, incident_id: str):
+        if incident_id in self.active_connections and ws in self.active_connections[incident_id]:
+            self.active_connections[incident_id].remove(ws)
+
+    async def broadcast(self, incident_id: str, message: dict):
+        if incident_id in self.active_connections:
+            for connection in self.active_connections[incident_id]:
+                try:
+                    await connection.send_json(message)
+                except Exception:
+                    pass
+
+manager = ConnectionManager()
 
 
 @router.post("/analyze", response_model=AnalysisResponse, status_code=202)
@@ -84,6 +109,18 @@ async def get_timeline(
     return events
 
 
+@router.websocket("/stream")
+async def websocket_stream(websocket: WebSocket, incident_id: str):
+    """Real-time streaming of ReAct loop observations and tool calls."""
+    await manager.connect(websocket, incident_id)
+    try:
+        while True:
+            # Keep connection alive
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(websocket, incident_id)
+
+
 async def _run_analysis(incident_id: str) -> dict:
     """Full analysis pipeline — runs in background."""
     from database import async_session_factory
@@ -123,8 +160,11 @@ async def _run_analysis(incident_id: str) -> dict:
             rag = RAGService(vector_store, embedding_svc)
             agent = RCAAgent(rag, budget)
 
+            async def stream_cb(payload: dict):
+                await manager.broadcast(incident_id, payload)
+
             hypotheses = await agent.generate_hypotheses(
-                db, incident_id, timeline, candidates
+                db, incident_id, timeline, candidates, stream_callback=stream_cb
             )
 
             # Step 6: Store hypotheses

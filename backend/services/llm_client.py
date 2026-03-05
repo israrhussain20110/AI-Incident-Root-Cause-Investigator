@@ -46,8 +46,7 @@ class LLMClient:
 
     async def complete(
         self,
-        system_prompt: str,
-        user_prompt: str,
+        messages: list[dict[str, Any]],
         temperature: float = 0.3,
         max_tokens: int = 2000,
         json_mode: bool = False,
@@ -62,7 +61,7 @@ class LLMClient:
 
         try:
             return await self._call_with_retry(
-                system_prompt, user_prompt, temperature, max_tokens, json_mode
+                messages, temperature, max_tokens, json_mode
             )
         except Exception as e:
             logger.error("llm_call_failed", error=str(e))
@@ -76,8 +75,7 @@ class LLMClient:
     )
     async def _call_with_retry(
         self,
-        system_prompt: str,
-        user_prompt: str,
+        messages: list[dict[str, Any]],
         temperature: float,
         max_tokens: int,
         json_mode: bool,
@@ -86,10 +84,7 @@ class LLMClient:
 
         kwargs: dict[str, Any] = {
             "model": settings.llm_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -110,14 +105,13 @@ class LLMClient:
 
     async def complete_json(
         self,
-        system_prompt: str,
-        user_prompt: str,
+        messages: list[dict[str, Any]],
         temperature: float = 0.2,
         max_tokens: int = 2000,
     ) -> Optional[dict]:
         """Complete and parse as JSON. Returns None on failure."""
         content = await self.complete(
-            system_prompt, user_prompt, temperature, max_tokens, json_mode=True
+            messages, temperature, max_tokens, json_mode=True
         )
         if not content:
             return None

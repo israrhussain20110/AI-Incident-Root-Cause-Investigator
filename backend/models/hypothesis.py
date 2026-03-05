@@ -36,6 +36,7 @@ class RootCauseHypothesis(Base):
 
     # Actionable output
     suggested_fix: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_fix_snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Confidence source
     confidence_source: Mapped[str] = mapped_column(

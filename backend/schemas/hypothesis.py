@@ -22,6 +22,7 @@ class HypothesisResponse(BaseModel):
     evidence_breakdown: Optional[str] = None
     why_not_reason: Optional[str] = None
     suggested_fix: Optional[str] = None
+    auto_fix_snippet: Optional[str] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}

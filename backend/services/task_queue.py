@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Coroutine
+import traceback
 
 import structlog
 
@@ -86,7 +87,7 @@ class TaskQueue:
         except Exception as exc:
             info.status = TaskStatus.FAILED
             info.error = str(exc)
-            logger.error("task_failed", task_id=info.id, error=str(exc))
+            logger.error("task_failed", task_id=info.id, error=str(exc), trace=traceback.format_exc())
         finally:
             info.completed_at = datetime.now(timezone.utc)
 

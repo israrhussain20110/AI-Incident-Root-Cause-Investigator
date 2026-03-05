@@ -10,6 +10,7 @@ export default function IncidentDetail({ incidentId }) {
     const [loading, setLoading] = useState(true);
     const [analyzing, setAnalyzing] = useState(false);
     const [analysisMsg, setAnalysisMsg] = useState('');
+    const [streamLogs, setStreamLogs] = useState([]);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -28,7 +29,21 @@ export default function IncidentDetail({ incidentId }) {
     const triggerAnalysis = async () => {
         setAnalyzing(true);
         setAnalysisMsg('Queuing analysis...');
+        setStreamLogs([]);
+
+        let ws = null;
         try {
+            // Initiate WS Connection
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            // Assuming Vite proxy handles /api routing to backend on 8000
+            ws = new WebSocket(`${protocol}//${window.location.host}/api/v1/incidents/${incidentId}/stream`);
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    setStreamLogs(prev => [...prev, data]);
+                } catch (e) { }
+            };
+
             const res = await api.triggerAnalysis(incidentId);
             setAnalysisMsg('Analysis running...');
 
@@ -36,11 +51,13 @@ export default function IncidentDetail({ incidentId }) {
             const poll = async () => {
                 const status = await api.getTaskStatus(res.task_id);
                 if (status.status === 'completed') {
+                    if (ws) ws.close();
                     setAnalysisMsg('Analysis complete!');
                     setAnalyzing(false);
                     setTab('hypotheses');
                     load();
                 } else if (status.status === 'failed') {
+                    if (ws) ws.close();
                     setAnalysisMsg(`Analysis failed: ${status.error || 'Unknown error'}`);
                     setAnalyzing(false);
                 } else {
@@ -49,6 +66,7 @@ export default function IncidentDetail({ incidentId }) {
             };
             setTimeout(poll, 2000);
         } catch (e) {
+            if (ws) ws.close();
             setAnalysisMsg(`Error: ${e.message}`);
             setAnalyzing(false);
         }
@@ -109,6 +127,39 @@ export default function IncidentDetail({ incidentId }) {
                     fontSize: '0.85rem',
                 }}>
                     {analysisMsg}
+                </div>
+            )}
+
+            {analyzing && streamLogs.length > 0 && (
+                <div style={{
+                    marginBottom: 20,
+                    padding: 16,
+                    background: '#111827',
+                    borderRadius: 8,
+                    border: '1px solid #374151',
+                    maxHeight: 300,
+                    overflowY: 'auto',
+                    fontFamily: 'monospace',
+                    fontSize: '0.85rem',
+                    color: '#D1D5DB'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+                        <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                        <strong style={{ color: '#9CA3AF' }}>Agent is thinking...</strong>
+                    </div>
+                    {streamLogs.map((log, i) => (
+                        <div key={i} style={{ marginBottom: 6, display: 'flex', gap: 8 }}>
+                            <span style={{ color: '#6B7280' }}>[{i + 1}]</span>
+                            <span style={{
+                                color: log.type === 'tool_call' ? '#60A5FA' :
+                                    log.type === 'observation' ? '#34D399' : '#A78BFA'
+                            }}>
+                                {log.type === 'tool_call' && `> Executing Tool: ${log.tool}(${JSON.stringify(log.kwargs)})`}
+                                {log.type === 'observation' && `✓ Observation Received`}
+                                {log.type === 'status' && `💡 ${log.message}`}
+                            </span>
+                        </div>
+                    ))}
                 </div>
             )}
 

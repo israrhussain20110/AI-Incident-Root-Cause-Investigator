@@ -8,15 +8,20 @@ services:
       - "8000:8000"
     volumes:
       - backend-data:/app/data # Persist SQLite + ChromaDB
+      - ./backend:/app         # Live-reload source during development
     environment:
       - DATABASE_URL=sqlite+aiosqlite:///./data/incident_investigator.db
       - CHROMA_PERSIST_DIR=./data/chroma
       - EMBEDDING_MODEL=all-MiniLM-L6-v2
       - LOG_LEVEL=info
+      - HF_HOME=/tmp/hf_cache
+      - SENTENCE_TRANSFORMERS_HOME=/tmp/st_cache
       # Uncomment and set to enable AI-enhanced analysis:
       # - LLM_API_KEY=your-key-here
       # - LLM_BASE_URL=https://api.openai.com/v1
       # - LLM_MODEL=gpt-4o-mini
+    user: "0:0"  # Run as root for dev bind-mount compatibility
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     restart: unless-stopped
     healthcheck:
       test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" ]

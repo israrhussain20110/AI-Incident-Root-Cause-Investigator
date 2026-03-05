@@ -119,11 +119,30 @@ export default function HypothesisPanel({ incidentId }) {
 
                                 {/* Suggested Fix */}
                                 {h.suggested_fix && (
-                                    <div className="fix-section">
+                                    <div className="fix-section" style={{ marginTop: 16 }}>
                                         <div className="section-label">🔧 Suggested Fix</div>
                                         <p style={{ fontSize: '0.85rem', color: 'var(--success)', lineHeight: 1.6 }}>
                                             {h.suggested_fix}
                                         </p>
+                                    </div>
+                                )}
+
+                                {/* Auto-Fix Snippet */}
+                                {h.auto_fix_snippet && (
+                                    <div className="fix-section" style={{ marginTop: 16 }}>
+                                        <div className="section-label" style={{ color: '#60A5FA' }}>⚡ Auto-Fix Snippet</div>
+                                        <pre style={{
+                                            background: '#111827',
+                                            color: '#D1D5DB',
+                                            padding: 12,
+                                            borderRadius: 6,
+                                            fontSize: '0.8rem',
+                                            overflowX: 'auto',
+                                            marginTop: 8,
+                                            border: '1px solid #374151'
+                                        }}>
+                                            <code>{h.auto_fix_snippet}</code>
+                                        </pre>
                                     </div>
                                 )}
 

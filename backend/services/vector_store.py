@@ -59,13 +59,7 @@ class ChromaVectorStore(VectorStoreInterface):
 
     def __init__(self) -> None:
         import chromadb
-        from chromadb.config import Settings as ChromaSettings
-
-        self._client = chromadb.Client(ChromaSettings(
-            chroma_db_impl="duckdb+parquet",
-            persist_directory=settings.chroma_persist_dir,
-            anonymized_telemetry=False,
-        ))
+        self._client = chromadb.PersistentClient(path=str(settings.chroma_persist_dir))
         self._collections: dict[str, Any] = {}
         logger.info("chromadb_initialized", persist_dir=settings.chroma_persist_dir)
 

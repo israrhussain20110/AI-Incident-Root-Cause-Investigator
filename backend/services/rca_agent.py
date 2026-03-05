@@ -33,33 +33,37 @@ Given:
 - Deterministic correlation candidates with scores
 - RAG-retrieved context (similar past incidents, related code changes, alerts)
 
-Produce a JSON response with this schema:
-{
+RULES:
+1. Rank hypotheses by likelihood (1 = most likely)
+2. Confidence scores must be calibrated: >0.8 only if strong multi-signal evidence
+3. Every evidence claim must reference actual data from the input
+4. For hypotheses ranked 2+, include "why_not_reason" explaining why it ranked lower
+5. Suggested fixes must be actionable and specific
+6. Include an "auto_fix_snippet" containing exact code, CLI commands, or scripts if applicable
+7. Maximum 5 hypotheses
+
+{tool_descriptions}
+
+To use a tool, reply ONLY with a JSON object in this format:
+{{"action": "tool_name", "kwargs": {{"param": "value"}}}}
+Do not include any other text when calling a tool.
+
+To provide the final answer (hypotheses), reply ONLY with a JSON object in this format:
+{{
   "hypotheses": [
-    {
+    {{
       "rank": 1,
       "title": "Brief root cause title",
       "description": "Detailed explanation of the root cause",
       "confidence_score": 0.85,
       "supporting_evidence": ["Evidence item 1", "Evidence item 2"],
-      "evidence_breakdown": {
-        "deployment_proximity": "Commit abc123 deployed 3 min before first error",
-        "service_match": "Changed auth-service which matches error source",
-        "log_pattern": "Repeated connection timeout errors"
-      },
+      "evidence_breakdown": {{"deployment_proximity": "Commit abc123 deployed..."}},
       "why_not_reason": null,
-      "suggested_fix": "Rollback commit abc123 and check connection pool config"
-    }
+      "suggested_fix": "Rollback commit abc123",
+      "auto_fix_snippet": "git revert abc123"
+    }}
   ]
-}
-
-Rules:
-- Rank hypotheses by likelihood (1 = most likely)
-- Confidence scores must be calibrated: >0.8 only if strong multi-signal evidence
-- Every evidence claim must reference actual data from the input
-- For hypotheses ranked 2+, include "why_not_reason" explaining why it ranked lower
-- Suggested fixes must be actionable and specific
-- Maximum 5 hypotheses
+}}
 """
 
 
@@ -78,6 +82,8 @@ class RCAAgent:
         self.rag = rag_service
         self.budget = budget
         self.llm = LLMClient()
+        self.db = None
+        self.stream_callback = None
 
     async def generate_hypotheses(
         self,
@@ -85,11 +91,14 @@ class RCAAgent:
         incident_id: str,
         timeline: list[TimelineEvent],
         candidates: list[CorrelationCandidate],
+        stream_callback=None,
     ) -> list[RootCauseHypothesis]:
         """
         Generate ranked root cause hypotheses.
         Always produces results — degrades gracefully without LLM.
         """
+        self.db = db
+        self.stream_callback = stream_callback
 
         # Get incident details
         result = await db.execute(
@@ -137,13 +146,63 @@ class RCAAgent:
             ("RAG Context", rag_text, 7),
         ])
 
-        # Call LLM
-        response = await self.llm.complete_json(
-            system_prompt=SYSTEM_PROMPT,
-            user_prompt=user_prompt,
-        )
+        from services.tools import ToolRegistry
+        tools = ToolRegistry(self.db, incident_id, timeline)
+        sys_prompt = SYSTEM_PROMPT.format(tool_descriptions=tools.get_tool_descriptions())
 
-        if not response or "hypotheses" not in response:
+        messages = [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        
+        # Stream the reasoning callback if attached
+        if hasattr(self, "stream_callback") and self.stream_callback:
+            await self.stream_callback({"type": "status", "message": "Initiated ReAct reasoning loop..."})
+
+        # ReAct Loop
+        max_iterations = 5
+        response_data = None
+        
+        for i in range(max_iterations):
+            response = await self.llm.complete_json(
+                messages, temperature=0.2
+            )
+            
+            if not response:
+                return None
+                
+            if "action" in response:
+                action = response["action"]
+                kwargs = response.get("kwargs", {})
+                
+                if hasattr(self, "stream_callback") and self.stream_callback:
+                    await self.stream_callback({
+                        "type": "tool_call", 
+                        "tool": action, 
+                        "kwargs": kwargs
+                    })
+                    
+                obs = await tools.execute(action, **kwargs)
+                
+                if hasattr(self, "stream_callback") and self.stream_callback:
+                    await self.stream_callback({
+                        "type": "observation", 
+                        "result": obs[:200] + "..." if len(obs) > 200 else obs
+                    })
+                    
+                messages.append({"role": "assistant", "content": json.dumps(response)})
+                messages.append({"role": "user", "content": f"Observation: {obs}"})
+            
+            elif "hypotheses" in response:
+                response_data = response
+                if hasattr(self, "stream_callback") and self.stream_callback:
+                    await self.stream_callback({"type": "status", "message": "Generated final hypotheses."})
+                break
+            else:
+                messages.append({"role": "assistant", "content": json.dumps(response)})
+                messages.append({"role": "user", "content": "Format error: MUST return purely 'action' JSON or 'hypotheses' JSON. Do not return anything else."})
+
+        if not response_data or "hypotheses" not in response_data:
             return None
 
         # Parse into ORM objects
@@ -173,6 +232,7 @@ class RCAAgent:
                 ),
                 why_not_reason=h_data.get("why_not_reason"),
                 suggested_fix=h_data.get("suggested_fix"),
+                auto_fix_snippet=h_data.get("auto_fix_snippet"),
             )
             hypotheses.append(hypothesis)
 
