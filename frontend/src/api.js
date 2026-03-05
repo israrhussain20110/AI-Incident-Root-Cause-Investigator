@@ -4,10 +4,16 @@
 
 const BASE = '/api/v1';
 
+/** Read API key from env or global config (empty = no auth / dev mode) */
+const API_KEY = (typeof window !== 'undefined' && window.IRCA_API_KEY) || '';
+
 async function request(method, path, body = null) {
     const opts = {
         method,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            'Content-Type': 'application/json',
+            ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
+        },
     };
     if (body) opts.body = JSON.stringify(body);
     const res = await fetch(`${BASE}${path}`, opts);

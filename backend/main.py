@@ -70,10 +70,36 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS
+# ── Security Middleware (order matters: outermost first) ─────────────────
+
+from middleware import (
+    APIKeyMiddleware,
+    RateLimitMiddleware,
+    SecureHeadersMiddleware,
+    BodySizeLimitMiddleware,
+)
+
+# Secure headers on every response
+app.add_middleware(SecureHeadersMiddleware)
+
+# Reject oversized request bodies (10 MB)
+app.add_middleware(BodySizeLimitMiddleware)
+
+# Rate limiting per IP
+app.add_middleware(
+    RateLimitMiddleware,
+    max_requests=settings.rate_limit_per_minute,
+    window_seconds=60,
+)
+
+# API key authentication
+app.add_middleware(APIKeyMiddleware)
+
+# CORS — locked to configured origins
+_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -86,11 +112,13 @@ from routers.health import router as health_router
 from routers.incidents import router as incidents_router
 from routers.ingestion import router as ingestion_router
 from routers.analysis import router as analysis_router
+from routers.webhooks import router as webhooks_router
 
 app.include_router(health_router)
 app.include_router(incidents_router, prefix="/api/v1")
 app.include_router(ingestion_router, prefix="/api/v1")
 app.include_router(analysis_router, prefix="/api/v1")
+app.include_router(webhooks_router, prefix="/api/v1")
 
 
 # ── Task status endpoint ─────────────────────────────────────────────────

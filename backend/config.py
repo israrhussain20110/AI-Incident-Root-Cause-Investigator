@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     port: int = 8_000
     log_level: str = "info"
 
+    # ── Security ─────────────────────────────────────────────────────────
+    api_key: Optional[str] = None
+    webhook_secret: Optional[str] = None
+    cors_origins: str = "http://localhost:5173"
+    rate_limit_per_minute: int = 60
+
     # ── Derived ──────────────────────────────────────────────────────────
     @property
     def llm_available(self) -> bool:
