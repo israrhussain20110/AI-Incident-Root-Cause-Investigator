@@ -184,14 +184,15 @@ async def alertmanager_webhook(
 
     await db.flush()
 
-    # Auto-trigger analysis for newly created critical incidents
+    # Auto-enrich newly created incidents with connector data + trigger analysis
     triggered_tasks: list[str] = []
     for incident_id in created_incidents:
-        from routers.analysis import _run_analysis
-        task_id = task_queue.submit(_run_analysis, incident_id)
+        task_id = task_queue.submit(
+            _enrich_and_analyze, incident_id
+        )
         triggered_tasks.append(task_id)
         logger.info(
-            "webhook_alertmanager_auto_analysis",
+            "webhook_alertmanager_auto_pipeline",
             incident_id=incident_id,
             task_id=task_id,
         )
@@ -202,6 +203,78 @@ async def alertmanager_webhook(
         "alerts_ingested": ingested_alerts,
         "analysis_tasks": triggered_tasks,
     }
+
+
+# ── Auto-Enrichment Pipeline ────────────────────────────────────────────
+
+async def _enrich_and_analyze(incident_id: str) -> dict:
+    """
+    Full autonomous pipeline:
+    1. Pull logs from Elasticsearch/Loki
+    2. Pull recent commits from GitHub
+    3. Ingest both into the incident
+    4. Run the RCA analysis
+    """
+    from services.connectors.log_connector import LogConnector
+    from services.connectors.github_connector import GitHubConnector
+    from models.log_entry import LogEntry
+    from routers.analysis import _run_analysis
+
+    log_conn = LogConnector()
+    gh_conn = GitHubConnector()
+    incident_time = datetime.now(timezone.utc)
+
+    enrichment_stats = {"logs_pulled": 0, "commits_pulled": 0}
+
+    async with async_session_factory() as db:
+        # 1. Pull and ingest external logs
+        if log_conn.is_configured:
+            try:
+                log_lines = await log_conn.fetch_logs(incident_time)
+                for line in log_lines:
+                    entry = LogEntry(
+                        incident_id=incident_id,
+                        raw_text=line,
+                        source="external-connector",
+                    )
+                    db.add(entry)
+                enrichment_stats["logs_pulled"] = len(log_lines)
+                logger.info(
+                    "auto_enrichment_logs",
+                    incident_id=incident_id,
+                    count=len(log_lines),
+                )
+            except Exception as e:
+                logger.error("auto_enrichment_logs_failed", error=str(e))
+
+        # 2. Pull and ingest GitHub commits
+        if gh_conn.is_configured:
+            try:
+                commits = await gh_conn.fetch_recent_commits(incident_time)
+                for c in commits:
+                    commit = GitCommit(
+                        incident_id=incident_id,
+                        sha=c["sha"][:40],
+                        author=c["author"],
+                        message=c["message"],
+                        timestamp=_parse_iso(c.get("timestamp")),
+                        files_changed=json.dumps(c.get("files_changed", [])),
+                    )
+                    db.add(commit)
+                enrichment_stats["commits_pulled"] = len(commits)
+                logger.info(
+                    "auto_enrichment_commits",
+                    incident_id=incident_id,
+                    count=len(commits),
+                )
+            except Exception as e:
+                logger.error("auto_enrichment_commits_failed", error=str(e))
+
+        await db.commit()
+
+    # 3. Run full analysis pipeline
+    analysis_result = await _run_analysis(incident_id)
+    return {**enrichment_stats, **analysis_result}
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────

@@ -113,12 +113,14 @@ from routers.incidents import router as incidents_router
 from routers.ingestion import router as ingestion_router
 from routers.analysis import router as analysis_router
 from routers.webhooks import router as webhooks_router
+from routers.integrations import router as integrations_router
 
 app.include_router(health_router)
 app.include_router(incidents_router, prefix="/api/v1")
 app.include_router(ingestion_router, prefix="/api/v1")
 app.include_router(analysis_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")
+app.include_router(integrations_router, prefix="/api/v1")
 
 
 # ── Task status endpoint ─────────────────────────────────────────────────

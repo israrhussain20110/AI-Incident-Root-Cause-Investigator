@@ -52,6 +52,16 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     rate_limit_per_minute: int = 60
 
+    # ── External Connectors (for autonomous log/commit ingestion) ────────
+    elasticsearch_url: Optional[str] = None
+    elasticsearch_token: Optional[str] = None
+    elasticsearch_index: str = "logs-*"
+    loki_url: Optional[str] = None
+    loki_token: Optional[str] = None
+    github_token: Optional[str] = None
+    github_repos: Optional[str] = None  # Comma-separated: "org/repo1,org/repo2"
+    connector_lookback_minutes: int = 30  # Time window around incidents
+
     # ── Derived ──────────────────────────────────────────────────────────
     @property
     def llm_available(self) -> bool:
