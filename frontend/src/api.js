@@ -78,4 +78,11 @@ export const api = {
     /* ── Memory Loop ───────────────────── */
     resolveAndLearn: (id) =>
         request('POST', `/incidents/${id}/resolve-and-learn`),
+
+    /* ── Integrations ─────────────────── */
+    getIntegrations: () =>
+        request('GET', '/integrations'),
+
+    testIntegration: (provider) =>
+        request('POST', `/integrations/test/${provider}`),
 };
