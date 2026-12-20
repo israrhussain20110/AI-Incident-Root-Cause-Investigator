@@ -320,7 +320,9 @@ class RCAAgent:
                 deterministic_score=candidate.total_score,
                 llm_enhanced=False,
                 confidence_source="rule-based",
-                supporting_evidence=json.dumps(candidate.evidence_ids),
+                supporting_evidence=json.dumps(
+                    candidate.evidence_labels or candidate.evidence_ids
+                ),
                 evidence_breakdown=json.dumps(candidate.score_breakdown),
                 why_not_reason=(
                     f"Lower correlation score ({candidate.total_score:.0f}) "

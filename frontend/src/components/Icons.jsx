@@ -223,3 +223,61 @@ export function IconTarget(props) {
         </svg>
     );
 }
+
+export function IconBook(props) {
+    return (
+        <svg {...base} {...props}>
+            <path d="M3 3h4.2a1.8 1.8 0 0 1 1.8 1.8V13a1.4 1.4 0 0 0-1.4-1.4H3V3Z" />
+            <path d="M13 3H8.8A1.8 1.8 0 0 0 7 4.8V13a1.4 1.4 0 0 1 1.4-1.4H13V3Z" />
+        </svg>
+    );
+}
+
+export function IconSun(props) {
+    return (
+        <svg {...base} {...props}>
+            <circle cx="8" cy="8" r="3" />
+            <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" />
+        </svg>
+    );
+}
+
+export function IconMoon(props) {
+    return (
+        <svg {...base} {...props}>
+            <path d="M12.8 10.2A5.2 5.2 0 0 1 5.8 3.2a5.4 5.4 0 1 0 7 7Z" />
+        </svg>
+    );
+}
+
+export function IconCommand(props) {
+    return (
+        <svg {...base} {...props}>
+            <path d="M5.2 6.2a1.7 1.7 0 1 1 1.7-1.7v7a1.7 1.7 0 1 1-1.7-1.7h5.6a1.7 1.7 0 1 1-1.7 1.7v-7a1.7 1.7 0 1 1 1.7 1.7H5.2Z" />
+        </svg>
+    );
+}
+
+export function IconArrowRight(props) {
+    return (
+        <svg {...base} {...props}>
+            <path d="M3 8h10M9.2 4.2 13 8l-3.8 3.8" />
+        </svg>
+    );
+}
+
+export function IconDensity(props) {
+    return (
+        <svg {...base} {...props}>
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+        </svg>
+    );
+}
+
+export function IconSlack(props) {
+    return (
+        <svg {...base} {...props}>
+            <path d="M5.5 3v10M10.5 3v10M3 6h10M3 10h10" />
+        </svg>
+    );
+}

@@ -1,14 +1,17 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api, getApiKey } from '../api';
 import TimelineView from './TimelineView';
+import TimelineScrubber from './TimelineScrubber';
 import HypothesisPanel from './HypothesisPanel';
 import IngestionPanel from './IngestionPanel';
+import EvidenceDrawer from './EvidenceDrawer';
 import {
     IconBack,
     IconCheck,
     IconCopy,
     IconDownload,
     IconPlay,
+    IconPlus,
     IconTarget,
     IconTimeline,
     IconTrash,
@@ -34,7 +37,10 @@ function statusMeta(status) {
 
 export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
     const [incident, setIncident] = useState(null);
-    const [tab, setTab] = useState('timeline');
+    const [timeline, setTimeline] = useState([]);
+    const [commits, setCommits] = useState([]);
+    const [alerts, setAlerts] = useState([]);
+    const [tab, setTab] = useState('hypotheses');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [analyzing, setAnalyzing] = useState(false);
@@ -44,17 +50,34 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
     const [streamLogs, setStreamLogs] = useState([]);
     const [showResolve, setShowResolve] = useState(false);
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+    const [showIngestDrawer, setShowIngestDrawer] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const [actionError, setActionError] = useState('');
     const [idCopied, setIdCopied] = useState(false);
+
+    // Synchronized forensic workbench state
+    const [timeRange, setTimeRange] = useState(null);
+    const [hoveredEventId, setHoveredEventId] = useState(null);
+    const [inspectedItem, setInspectedItem] = useState(null);
 
     const load = useCallback(async () => {
         setLoading(true);
         setError('');
         try {
-            const data = await api.getIncident(incidentId);
-            setIncident(data);
-            if (onLoaded) onLoaded(data);
+            const [incData, tlData, commitData, alertData] = await Promise.all([
+                api.getIncident(incidentId),
+                api.getTimeline(incidentId).catch(() => []),
+                api.listCommits(incidentId).catch(() => []),
+                api.listAlerts(incidentId).catch(() => []),
+            ]);
+            setIncident(incData);
+            setTimeline(tlData);
+            setCommits(commitData);
+            setAlerts(alertData);
+            if (onLoaded) onLoaded(incData);
+            if ((incData.hypothesis_count || 0) === 0 && tlData.length > 0) {
+                setTab((cur) => (cur === 'hypotheses' ? 'timeline' : cur));
+            }
         } catch (e) {
             setError(e.message || 'Failed to load incident details.');
         } finally {
@@ -65,11 +88,51 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
     useEffect(() => { load(); }, [load]);
 
     useEffect(() => {
-        if (!showDeleteConfirm) return undefined;
-        const onKey = (e) => { if (e.key === 'Escape') setShowDeleteConfirm(false); };
+        if (!showDeleteConfirm && !showIngestDrawer) return undefined;
+        const onKey = (e) => {
+            if (e.key === 'Escape') {
+                setShowDeleteConfirm(false);
+                setShowIngestDrawer(false);
+            }
+        };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [showDeleteConfirm]);
+    }, [showDeleteConfirm, showIngestDrawer]);
+
+    const inspectTimelineEvent = async (evt) => {
+        if (evt.event_type === 'commit') {
+            const full = commits.find((c) => c.id === evt.id) || {
+                sha: evt.metadata?.sha || evt.id,
+                author: evt.source,
+                message: evt.description,
+                timestamp: evt.timestamp,
+                files_changed: evt.metadata?.files_changed,
+                diff_summary: evt.metadata?.diff_summary,
+            };
+            setInspectedItem({ kind: 'commit', ...full });
+        } else if (evt.event_type === 'alert') {
+            const full = alerts.find((a) => a.id === evt.id) || {
+                alert_name: evt.title,
+                severity: evt.severity,
+                source: evt.source,
+                timestamp: evt.timestamp,
+                description: evt.description,
+                metric_name: evt.metadata?.metric_name,
+                metric_value: evt.metadata?.metric_value,
+            };
+            setInspectedItem({ kind: 'alert', ...full });
+        } else if (evt.event_type === 'log_cluster') {
+            const logs = await api.listLogs(incidentId, { cluster_id: evt.id, limit: 80 }).catch(() => []);
+            setInspectedItem({ kind: 'log_cluster', title: evt.title, severity: evt.severity, source: evt.source, logs });
+        } else {
+            setInspectedItem({ kind: 'log_entry', title: evt.title, severity: evt.severity, source: evt.source, raw_text: evt.description });
+        }
+    };
+
+    const handleScrubberSelect = (eventId) => {
+        const evt = timeline.find((e) => e.id === eventId);
+        if (evt) inspectTimelineEvent(evt);
+    };
 
     const copyId = () => {
         navigator.clipboard?.writeText(incidentId).then(() => {
@@ -174,7 +237,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
             <div className="state-panel" role="status" aria-live="polite">
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
                     <span className="spinner" aria-hidden="true" />
-                    <span>Loading incident details...</span>
+                    <span>Loading forensic workbench...</span>
                 </div>
             </div>
         );
@@ -187,9 +250,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                 <p>{error}</p>
                 <div style={{ display: 'inline-flex', gap: 8 }}>
                     <button type="button" className="btn btn-secondary" onClick={load}>Retry</button>
-                    {onBack && (
-                        <button type="button" className="btn btn-ghost" onClick={onBack}>Back to incidents</button>
-                    )}
+                    {onBack && <button type="button" className="btn btn-ghost" onClick={onBack}>Back to incidents</button>}
                 </div>
             </div>
         );
@@ -200,9 +261,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
             <div className="state-panel">
                 <h3>Incident not found</h3>
                 <p>This incident may have been deleted.</p>
-                {onBack && (
-                    <button type="button" className="btn btn-secondary" onClick={onBack}>Back to incidents</button>
-                )}
+                {onBack && <button type="button" className="btn btn-secondary" onClick={onBack}>Back to incidents</button>}
             </div>
         );
     }
@@ -221,9 +280,9 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
 
     return (
         <div>
-            <div style={{ marginBottom: 14 }}>
+            <div style={{ marginBottom: 10 }}>
                 {onBack && (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={onBack}>
+                    <button type="button" className="btn btn-ghost btn-sm" style={{ minHeight: 36 }} onClick={onBack}>
                         <IconBack />
                         <span>Back to incidents</span>
                     </button>
@@ -232,7 +291,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
 
             <div className="page-header" style={{ alignItems: 'flex-start' }}>
                 <div style={{ flex: '1 1 320px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
                         <span className={severityChipClass(incident.severity)}>{incident.severity}</span>
                         <span className={st.cls}>
                             <span className={st.dot} aria-hidden="true" />
@@ -241,13 +300,21 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                     </div>
                     <h1>{incident.title}</h1>
                     {incident.description && (
-                        <p style={{ color: 'var(--text-secondary)', marginTop: 8, maxWidth: 720, fontSize: '0.94rem' }}>
+                        <p style={{ color: 'var(--text-secondary)', marginTop: 6, maxWidth: 720, fontSize: '0.92rem' }}>
                             {incident.description}
                         </p>
                     )}
                 </div>
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setShowIngestDrawer(true)}
+                    >
+                        <IconPlus />
+                        <span>Add evidence</span>
+                    </button>
                     <button
                         type="button"
                         className="btn btn-primary"
@@ -265,6 +332,18 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                     )}
                 </div>
             </div>
+
+            {/* Signature Synchronized Incident Scrubber */}
+            {timeline.length > 0 && (
+                <TimelineScrubber
+                    events={timeline}
+                    timeRange={timeRange}
+                    onTimeRangeChange={setTimeRange}
+                    hoveredEventId={hoveredEventId}
+                    onHoverEvent={setHoveredEventId}
+                    onSelectEvent={handleScrubberSelect}
+                />
+            )}
 
             <div className="workbench">
                 {/* Main Investigation Column */}
@@ -293,53 +372,64 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                     )}
 
                     {postmortem && (
-                        <section className="panel" style={{ marginBottom: 20, borderColor: 'var(--sev-ok-border)' }} aria-labelledby="postmortem-heading">
+                        <section className="panel" style={{ marginBottom: 18, borderColor: 'var(--sev-ok-border)' }} aria-labelledby="postmortem-heading">
                             <div className="panel-header">
                                 <h2 id="postmortem-heading" style={{ fontSize: '0.96rem' }}>Stored postmortem</h2>
                                 <span className="chip chip-ok">Knowledge base</span>
                             </div>
-                            <div className="panel-body" style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', display: 'grid', gap: 8 }}>
+                            <div className="panel-body" style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', display: 'grid', gap: 6 }}>
                                 {postmortem.summary && <div><strong style={{ color: 'var(--text-primary)' }}>Summary:</strong> {postmortem.summary}</div>}
                                 {postmortem.root_cause && <div><strong style={{ color: 'var(--text-primary)' }}>Root cause:</strong> {postmortem.root_cause}</div>}
                                 {postmortem.resolution && <div><strong style={{ color: 'var(--text-primary)' }}>Resolution:</strong> {postmortem.resolution}</div>}
-                                {postmortem.affected_services?.length > 0 && (
-                                    <div><strong style={{ color: 'var(--text-primary)' }}>Services:</strong> {postmortem.affected_services.join(', ')}</div>
-                                )}
-                                {postmortem.lessons_learned?.length > 0 && (
-                                    <div><strong style={{ color: 'var(--text-primary)' }}>Lessons:</strong> {postmortem.lessons_learned.join('; ')}</div>
-                                )}
                             </div>
                         </section>
                     )}
 
-                    {analyzing && streamLogs.length > 0 && (
-                        <section className="code-panel" style={{ marginBottom: 20 }} aria-live="polite" aria-label="Live analysis progress">
-                            <div className="code-panel-head">
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                                    <span className="spinner" aria-hidden="true" />
-                                    <span>LIVE INVESTIGATION TRACE</span>
+                    {/* Structured Live ReAct Step Rail */}
+                    {(analyzing || streamLogs.length > 0) && (
+                        <section className="agent-rail" aria-live="polite" aria-label="Agent investigation steps">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <strong style={{ fontSize: '0.86rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                                    {analyzing && <span className="spinner" aria-hidden="true" />}
+                                    <span>Agent investigation trace</span>
+                                </strong>
+                                <span className="mono tabular" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                                    {streamLogs.length} steps
                                 </span>
-                                <span className="tabular">{streamLogs.length} events</span>
                             </div>
-                            <div className="code-block" style={{ maxHeight: 240 }}>
-                                {streamLogs.map((log, i) => (
-                                    <div key={i} style={{ marginBottom: 4, display: 'flex', gap: 10 }}>
-                                        <span style={{ color: 'var(--text-muted)' }} className="tabular">[{String(i + 1).padStart(2, '0')}]</span>
-                                        <span style={{ color: log.type === 'tool_call' ? 'var(--accent-text)' : log.type === 'observation' ? 'var(--sev-ok)' : 'var(--text-primary)' }}>
-                                            {log.type === 'tool_call' && `tool ${log.tool}(${JSON.stringify(log.kwargs)})`}
-                                            {log.type === 'observation' && `obs  ${log.result || 'received'}`}
-                                            {log.type === 'status' && `info ${log.message}`}
-                                        </span>
-                                    </div>
-                                ))}
-                            </div>
+                            {streamLogs.length > 0 && (
+                                <div className="agent-steps">
+                                    {streamLogs.map((step, i) => (
+                                        <div
+                                            key={i}
+                                            className={`agent-step ${step.type === 'tool_call' ? 'tool' : step.type === 'observation' ? 'obs' : ''}`}
+                                        >
+                                            <span className="agent-step-idx tabular">{i + 1}</span>
+                                            <div style={{ color: 'var(--text-secondary)' }}>
+                                                {step.type === 'tool_call' && (
+                                                    <span>
+                                                        Invoked <code style={{ color: 'var(--accent-text)' }}>{step.tool}</code>
+                                                        {step.kwargs && Object.keys(step.kwargs).length > 0 && (
+                                                            <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}> {JSON.stringify(step.kwargs)}</span>
+                                                        )}
+                                                    </span>
+                                                )}
+                                                {step.type === 'observation' && (
+                                                    <span className="mono" style={{ fontSize: '0.78rem' }}>{step.result || 'Observation received'}</span>
+                                                )}
+                                                {step.type === 'status' && <span>{step.message}</span>}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                         </section>
                     )}
 
                     <div className="tabs" role="tablist" aria-label="Incident workspace">
                         {[
-                            { id: 'timeline', label: 'Timeline', icon: IconTimeline },
                             { id: 'hypotheses', label: `Hypotheses (${incident.hypothesis_count || 0})`, icon: IconTarget },
+                            { id: 'timeline', label: `Timeline (${timeline.length})`, icon: IconTimeline },
                             { id: 'ingest', label: 'Ingest data', icon: IconUpload },
                         ].map((t) => {
                             const Icon = t.icon;
@@ -362,8 +452,25 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                     </div>
 
                     <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-                        {tab === 'timeline' && <TimelineView incidentId={incidentId} />}
-                        {tab === 'hypotheses' && <HypothesisPanel incidentId={incidentId} />}
+                        {tab === 'hypotheses' && (
+                            <HypothesisPanel
+                                incidentId={incidentId}
+                                commits={commits}
+                                alerts={alerts}
+                                onHoverEvent={setHoveredEventId}
+                                onInspectEvidence={setInspectedItem}
+                            />
+                        )}
+                        {tab === 'timeline' && (
+                            <TimelineView
+                                incidentId={incidentId}
+                                events={timeline}
+                                timeRange={timeRange}
+                                hoveredEventId={hoveredEventId}
+                                onHoverEvent={setHoveredEventId}
+                                onInspectEvent={inspectTimelineEvent}
+                            />
+                        )}
                         {tab === 'ingest' && <IngestionPanel incidentId={incidentId} onIngested={load} />}
                     </div>
                 </div>
@@ -372,7 +479,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                 <aside className="workbench-rail" aria-label="Incident metadata and actions">
                     <section className="panel">
                         <div className="panel-header">
-                            <h2 style={{ fontSize: '0.9rem' }}>Incident context</h2>
+                            <h2 style={{ fontSize: '0.88rem' }}>Incident context</h2>
                         </div>
                         <div className="panel-body">
                             <div className="meta-list">
@@ -381,7 +488,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                                     <button
                                         type="button"
                                         className="btn btn-ghost btn-sm mono"
-                                        style={{ minHeight: 34, padding: '0 8px', fontSize: '0.76rem' }}
+                                        style={{ minHeight: 32, padding: '0 8px', fontSize: '0.75rem' }}
                                         onClick={copyId}
                                         aria-label="Copy full incident ID"
                                     >
@@ -415,8 +522,8 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
 
                     <section className="panel">
                         <div className="panel-header">
-                            <h2 style={{ fontSize: '0.9rem' }}>Evidence mix</h2>
-                            <span className="mono tabular" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                            <h2 style={{ fontSize: '0.88rem' }}>Evidence mix</h2>
+                            <span className="mono tabular" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
                                 {totalEvidence} total
                             </span>
                         </div>
@@ -453,7 +560,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
 
                     <section className="panel">
                         <div className="panel-header">
-                            <h2 style={{ fontSize: '0.9rem' }}>Actions</h2>
+                            <h2 style={{ fontSize: '0.88rem' }}>Actions</h2>
                         </div>
                         <div className="panel-body" style={{ display: 'grid', gap: 8 }}>
                             <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleExport('markdown')}>
@@ -477,6 +584,49 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                     </section>
                 </aside>
             </div>
+
+            {/* Slide-over Evidence Inspector Drawer */}
+            <EvidenceDrawer
+                item={inspectedItem}
+                onClose={() => setInspectedItem(null)}
+                title={
+                    inspectedItem?.kind === 'commit'
+                        ? `Commit ${(inspectedItem.sha || '').slice(0, 8)}`
+                        : inspectedItem?.kind === 'alert'
+                            ? inspectedItem.alert_name
+                            : inspectedItem?.title || 'Evidence inspector'
+                }
+            />
+
+            {/* Slide-over Quick Add Evidence Drawer */}
+            {showIngestDrawer && (
+                <div className="slide-drawer-overlay" onClick={() => setShowIngestDrawer(false)} role="presentation">
+                    <aside
+                        className="slide-drawer"
+                        style={{ width: 'min(720px, 100vw)' }}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="quick-ingest-title"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="modal-header">
+                            <h2 id="quick-ingest-title">Add evidence</h2>
+                            <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                aria-label="Close add evidence drawer"
+                                onClick={() => setShowIngestDrawer(false)}
+                            >
+                                <IconX />
+                                <span>Close</span>
+                            </button>
+                        </div>
+                        <div className="slide-drawer-body">
+                            <IngestionPanel incidentId={incidentId} onIngested={load} />
+                        </div>
+                    </aside>
+                </div>
+            )}
 
             {showResolve && (
                 <ResolveModal
@@ -513,9 +663,7 @@ export default function IncidentDetail({ incidentId, onBack, onLoaded }) {
                             </p>
                         </div>
                         <div className="modal-footer">
-                            <button type="button" className="btn btn-secondary" onClick={() => setShowDeleteConfirm(false)}>
-                                Cancel
-                            </button>
+                            <button type="button" className="btn btn-secondary" onClick={() => setShowDeleteConfirm(false)}>Cancel</button>
                             <button type="button" className="btn btn-danger" disabled={deleting} onClick={confirmDelete}>
                                 {deleting ? 'Deleting...' : 'Delete incident'}
                             </button>

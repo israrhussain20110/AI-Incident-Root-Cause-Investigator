@@ -27,7 +27,7 @@ class CorrelationCandidate:
 
     __slots__ = (
         "id", "source_type", "title", "description", "total_score",
-        "score_breakdown", "evidence_ids", "related_events"
+        "score_breakdown", "evidence_ids", "evidence_labels", "related_events"
     )
 
     def __init__(self, source_id: str, source_type: str, title: str, description: str):
@@ -38,13 +38,23 @@ class CorrelationCandidate:
         self.total_score: float = 0.0
         self.score_breakdown: dict[str, float] = {}
         self.evidence_ids: list[str] = []
+        self.evidence_labels: list[str] = []
         self.related_events: list[str] = []
 
-    def add_signal(self, signal_name: str, score: float, evidence_id: str = "") -> None:
+    def add_signal(
+        self,
+        signal_name: str,
+        score: float,
+        evidence_id: str = "",
+        evidence_label: str = "",
+    ) -> None:
         self.score_breakdown[signal_name] = score
         self.total_score += score
         if evidence_id and evidence_id not in self.evidence_ids:
             self.evidence_ids.append(evidence_id)
+        label = evidence_label or f"{signal_name.replace('_', ' ')} (+{score:.1f})"
+        if label not in self.evidence_labels:
+            self.evidence_labels.append(label)
 
 
 class CorrelationEngine:
@@ -111,6 +121,7 @@ class CorrelationEngine:
                         "deployment_proximity",
                         round(score, 1),
                         commit.id,
+                        f"commit {commit.sha[:8]} deployed {int(round(delta))}s from first error",
                     )
 
         # ── Rule 2: Service Match, Dependency Graph & Config Change ──────
@@ -137,7 +148,12 @@ class CorrelationEngine:
                             f"Commit {commit.sha[:8]}: {commit.message[:100]}",
                             f"Changed files matching error/alert source: {source}"
                         )
-                        cand.add_signal("service_match", self.SERVICE_MATCH_SCORE, commit.id)
+                        cand.add_signal(
+                            "service_match",
+                            self.SERVICE_MATCH_SCORE,
+                            commit.id,
+                            f"commit {commit.sha[:8]} touches {source}",
+                        )
                         break
 
                 if upstream_deps:
@@ -148,7 +164,12 @@ class CorrelationEngine:
                                 f"Commit {commit.sha[:8]}: {commit.message[:100]}",
                                 f"Changed upstream dependency matching: {dep}"
                             )
-                            cand.add_signal("service_dependency", self.SERVICE_DEPENDENCY_SCORE, commit.id)
+                            cand.add_signal(
+                                "service_dependency",
+                                self.SERVICE_DEPENDENCY_SCORE,
+                                commit.id,
+                                f"commit {commit.sha[:8]} modifies upstream dependency {dep}",
+                            )
                             break
 
                 config_files = [
@@ -161,7 +182,12 @@ class CorrelationEngine:
                         f"Commit {commit.sha[:8]}: {commit.message[:100]}",
                         f"Modified config files: {', '.join(config_files[:3])}"
                     )
-                    cand.add_signal("config_change_detected", self.CONFIG_CHANGE_SCORE, commit.id)
+                    cand.add_signal(
+                        "config_change_detected",
+                        self.CONFIG_CHANGE_SCORE,
+                        commit.id,
+                        f"commit {commit.sha[:8]} changed config {', '.join(config_files[:2])}",
+                    )
 
             diff_text = f"{commit.message or ''} {commit.diff_summary or ''}".lower()
             matched_kw = [kw for kw in self.RISKY_DIFF_KEYWORDS if kw in diff_text]
@@ -171,7 +197,12 @@ class CorrelationEngine:
                     f"Commit {commit.sha[:8]}: {commit.message[:100]}",
                     f"Risky change keywords: {', '.join(matched_kw[:3])}"
                 )
-                cand.add_signal("risky_diff_pattern", self.RISKY_DIFF_SCORE, commit.id)
+                cand.add_signal(
+                    "risky_diff_pattern",
+                    self.RISKY_DIFF_SCORE,
+                    commit.id,
+                    f"commit {commit.sha[:8]} matches risky keyword(s): {', '.join(matched_kw[:2])}",
+                )
 
         # ── Rule 3: Alert Precedence ─────────────────────────────────────
         error_clusters = [c for c in log_clusters if c.get("severity") in ("ERROR", "FATAL", "CRITICAL")]

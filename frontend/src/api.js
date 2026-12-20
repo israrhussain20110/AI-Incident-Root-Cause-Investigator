@@ -106,6 +106,15 @@ export const api = {
         return request('GET', `/incidents/${id}/logs${query ? `?${query}` : ''}`);
     },
 
+    listCommits: (id, limit = 100) =>
+        request('GET', `/incidents/${id}/commits?limit=${limit}`),
+
+    listAlerts: (id, limit = 100) =>
+        request('GET', `/incidents/${id}/alerts?limit=${limit}`),
+
+    getAccuracyMetrics: () =>
+        request('GET', '/incidents/metrics/accuracy'),
+
     /* ── Analysis ──────────────────────── */
     triggerAnalysis: (id) =>
         request('POST', `/incidents/${id}/analyze`),

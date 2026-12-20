@@ -88,6 +88,36 @@ async def list_incidents(
     return response
 
 
+@router.get("/metrics/accuracy")
+async def get_accuracy_metrics(
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Return real feedback and resolution metrics computed from stored records."""
+    resolved_count = await db.scalar(
+        select(func.count()).where(Incident.status == IncidentStatus.RESOLVED)
+    ) or 0
+    total_incidents = await db.scalar(select(func.count()).select_from(Incident)) or 0
+    confirmed = await db.scalar(
+        select(func.count()).where(RootCauseHypothesis.feedback_status == "confirmed")
+    ) or 0
+    incorrect = await db.scalar(
+        select(func.count()).where(RootCauseHypothesis.feedback_status == "incorrect")
+    ) or 0
+    false_pos = await db.scalar(
+        select(func.count()).where(RootCauseHypothesis.feedback_status == "false_positive")
+    ) or 0
+    reviewed = confirmed + incorrect + false_pos
+    return {
+        "total_incidents": total_incidents,
+        "resolved_incidents": resolved_count,
+        "feedback_confirmed": confirmed,
+        "feedback_incorrect": incorrect,
+        "feedback_false_positive": false_pos,
+        "feedback_total": reviewed,
+        "confirmation_rate": round(confirmed / reviewed, 3) if reviewed > 0 else None,
+    }
+
+
 @router.get("/{incident_id}", response_model=IncidentResponse)
 async def get_incident(
     incident_id: str,

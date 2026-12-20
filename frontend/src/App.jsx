@@ -1,24 +1,52 @@
-import { useState, useCallback, useEffect } from 'react';
-import { getApiKey, setApiKey } from './api';
+import { useState, useCallback, useEffect, useMemo } from 'react';
+import { api, getApiKey, setApiKey } from './api';
 import IncidentList from './components/IncidentList';
 import IncidentDetail from './components/IncidentDetail';
 import IntegrationsPage from './components/IntegrationsPage';
+import PostmortemsPage from './components/PostmortemsPage';
+import CommandPalette from './components/CommandPalette';
 import {
+  IconBook,
+  IconCommand,
+  IconDensity,
   IconIncidents,
   IconIntegrations,
   IconKey,
   IconMenu,
+  IconMoon,
+  IconSun,
   IconX,
 } from './components/Icons';
 
 export default function App() {
-  const [view, setView] = useState('list'); // 'list' | 'detail' | 'settings'
+  const [view, setView] = useState('list'); // 'list' | 'detail' | 'postmortems' | 'settings'
   const [selectedId, setSelectedId] = useState(null);
   const [selectedTitle, setSelectedTitle] = useState('');
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteIncidents, setPaletteIncidents] = useState([]);
   const [apiKeyInput, setApiKeyInput] = useState(() => getApiKey());
   const [hasApiKey, setHasApiKey] = useState(() => Boolean(getApiKey()));
+  const [theme, setTheme] = useState(() => {
+    try { return window.localStorage.getItem('irca_theme') || 'dark'; } catch { return 'dark'; }
+  });
+  const [density, setDensity] = useState(() => {
+    try { return window.localStorage.getItem('irca_density') || 'comfortable'; } catch { return 'comfortable'; }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try { window.localStorage.setItem('irca_theme', theme); } catch { /* ignore */ }
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-density', density);
+    try { window.localStorage.setItem('irca_density', density); } catch { /* ignore */ }
+  }, [density]);
+
+  const toggleTheme = useCallback(() => setTheme((t) => (t === 'dark' ? 'light' : 'dark')), []);
+  const toggleDensity = useCallback(() => setDensity((d) => (d === 'compact' ? 'comfortable' : 'compact')), []);
 
   const openIncident = useCallback((id, title = '') => {
     setSelectedId(id);
@@ -34,6 +62,13 @@ export default function App() {
     setMobileNavOpen(false);
   }, []);
 
+  const openPostmortems = useCallback(() => {
+    setView('postmortems');
+    setSelectedId(null);
+    setSelectedTitle('');
+    setMobileNavOpen(false);
+  }, []);
+
   const openSettings = useCallback(() => {
     setView('settings');
     setSelectedId(null);
@@ -41,17 +76,45 @@ export default function App() {
     setMobileNavOpen(false);
   }, []);
 
+  // Load incidents lazily when command palette opens
   useEffect(() => {
-    if (!showKeyModal && !mobileNavOpen) return undefined;
+    if (!paletteOpen) return;
+    api.listIncidents({ limit: 30 })
+      .then((rows) => setPaletteIncidents(rows || []))
+      .catch(() => setPaletteIncidents([]));
+  }, [paletteOpen]);
+
+  // Global Cmd+K / Ctrl+K shortcut and Escape for modal/drawer
+  useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape') {
-        setShowKeyModal(false);
-        setMobileNavOpen(false);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        if (showKeyModal) setShowKeyModal(false);
+        if (mobileNavOpen) setMobileNavOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [showKeyModal, mobileNavOpen]);
+
+  const paletteActions = useMemo(() => [
+    { id: 'nav-incidents', label: 'Go to Incidents Queue', keywords: 'home active list', run: goBack },
+    { id: 'nav-postmortems', label: 'Go to Postmortem Library', keywords: 'knowledge memory resolved', run: openPostmortems },
+    { id: 'nav-integrations', label: 'Go to Integrations & Pipeline', keywords: 'openrouter github loki slack', run: openSettings },
+    { id: 'act-theme', label: `Switch theme to ${theme === 'dark' ? 'Daylight Slate' : 'Dark War-Room'}`, keywords: 'light dark mode', run: toggleTheme },
+    { id: 'act-density', label: `Switch density to ${density === 'compact' ? 'Comfortable' : 'Compact'}`, keywords: 'spacing table', run: toggleDensity },
+    { id: 'act-apikey', label: 'Configure API Key', keywords: 'auth token x-api-key', run: () => { setApiKeyInput(getApiKey()); setShowKeyModal(true); } },
+  ], [goBack, openPostmortems, openSettings, theme, density, toggleTheme, toggleDensity]);
+
+  const paletteIncItems = useMemo(
+    () => paletteIncidents.map((inc) => ({
+      ...inc,
+      onOpen: () => openIncident(inc.id, inc.title),
+    })),
+    [paletteIncidents, openIncident]
+  );
 
   const saveApiKey = (e) => {
     e.preventDefault();
@@ -110,6 +173,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              className={`nav-item ${view === 'postmortems' ? 'active' : ''}`}
+              onClick={openPostmortems}
+              aria-current={view === 'postmortems' ? 'page' : undefined}
+            >
+              <IconBook />
+              <span>Postmortems</span>
+            </button>
+            <button
+              type="button"
               className={`nav-item ${view === 'settings' ? 'active' : ''}`}
               onClick={openSettings}
               aria-current={view === 'settings' ? 'page' : undefined}
@@ -120,7 +192,16 @@ export default function App() {
           </div>
 
           <div className="sidebar-section">
-            <div className="sidebar-label">ACCESS</div>
+            <div className="sidebar-label">PREFERENCES</div>
+            <button type="button" className="nav-item" onClick={toggleTheme}>
+              {theme === 'dark' ? <IconSun /> : <IconMoon />}
+              <span>{theme === 'dark' ? 'Daylight theme' : 'Dark theme'}</span>
+            </button>
+            <button type="button" className="nav-item" onClick={toggleDensity}>
+              <IconDensity />
+              <span>Density</span>
+              <span className="nav-meta">{density === 'compact' ? 'Compact' : 'Normal'}</span>
+            </button>
             <button
               type="button"
               className="nav-item"
@@ -159,11 +240,10 @@ export default function App() {
             </button>
 
             <div className="breadcrumbs">
-              <button type="button" className="crumb-btn" onClick={goBack}>
-                Console
-              </button>
+              <button type="button" className="crumb-btn" onClick={goBack}>Console</button>
               <span aria-hidden="true">/</span>
               {view === 'list' && <strong>Incidents</strong>}
+              {view === 'postmortems' && <strong>Postmortems</strong>}
               {view === 'settings' && <strong>Integrations</strong>}
               {view === 'detail' && (
                 <>
@@ -176,12 +256,23 @@ export default function App() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="chip tabular">API v1</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ minHeight: 36 }}
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+            >
+              <IconCommand width={14} height={14} />
+              <span>Commands</span>
+              <span className="kbd">Ctrl+K</span>
+            </button>
           </div>
         </header>
 
         <main id="main-content" className="main-content">
           {view === 'list' && <IncidentList onSelect={openIncident} />}
+          {view === 'postmortems' && <PostmortemsPage onSelectIncident={openIncident} />}
           {view === 'detail' && (
             <IncidentDetail
               incidentId={selectedId}
@@ -192,6 +283,13 @@ export default function App() {
           {view === 'settings' && <IntegrationsPage />}
         </main>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        actions={paletteActions}
+        incidents={paletteIncItems}
+      />
 
       {showKeyModal && (
         <div

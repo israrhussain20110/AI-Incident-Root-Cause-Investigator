@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
-import { IconCopy, IconCpu, IconExternal, IconLink } from './Icons';
+import { IconArrowRight, IconCopy, IconCpu, IconExternal, IconLink } from './Icons';
 
 const CONNECTOR_PROVIDERS = [
     {
@@ -112,6 +112,39 @@ export default function IntegrationsPage() {
                     Lookback: {integrations?.lookback_window_minutes ?? 30} min
                 </span>
             </div>
+
+            {/* Visual Pipeline Flow Map */}
+            <section className="pipeline-flow" aria-label="Autonomous investigation pipeline readiness">
+                <div className="pipeline-stage active">
+                    <span className="mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>STAGE 1</span>
+                    <strong style={{ fontSize: '0.88rem' }}>Inbound Webhooks</strong>
+                    <span style={{ fontSize: '0.76rem', color: 'var(--sev-ok)' }}>AlertManager / GitHub</span>
+                </div>
+                <span className="pipeline-arrow" aria-hidden="true"><IconArrowRight /></span>
+                <div className={`pipeline-stage ${integrations?.log_connector_active || integrations?.github?.configured ? 'active' : ''}`}>
+                    <span className="mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>STAGE 2</span>
+                    <strong style={{ fontSize: '0.88rem' }}>Auto-Enrichment</strong>
+                    <span style={{ fontSize: '0.76rem', color: integrations?.log_connector_active || integrations?.github?.configured ? 'var(--sev-ok)' : 'var(--text-muted)' }}>
+                        {integrations?.log_connector_active ? 'Logs active' : 'Logs idle'} / {integrations?.github?.configured ? 'GitHub active' : 'GitHub idle'}
+                    </span>
+                </div>
+                <span className="pipeline-arrow" aria-hidden="true"><IconArrowRight /></span>
+                <div className={`pipeline-stage ${llm.configured ? 'active' : ''}`}>
+                    <span className="mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>STAGE 3</span>
+                    <strong style={{ fontSize: '0.88rem' }}>RCA Engine</strong>
+                    <span style={{ fontSize: '0.76rem', color: llm.configured ? 'var(--sev-ok)' : 'var(--sev-warn)' }}>
+                        {llm.configured ? `${llm.provider} + Rules` : 'Deterministic only'}
+                    </span>
+                </div>
+                <span className="pipeline-arrow" aria-hidden="true"><IconArrowRight /></span>
+                <div className={`pipeline-stage ${integrations?.slack?.configured ? 'active' : ''}`}>
+                    <span className="mono" style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>STAGE 4</span>
+                    <strong style={{ fontSize: '0.88rem' }}>Notifications</strong>
+                    <span style={{ fontSize: '0.76rem', color: integrations?.slack?.configured ? 'var(--sev-ok)' : 'var(--text-muted)' }}>
+                        {integrations?.slack?.configured ? 'Slack connected' : 'In-console only'}
+                    </span>
+                </div>
+            </section>
 
             <div
                 className={`banner ${integrations?.log_connector_active ? 'banner-ok' : 'banner-warn'}`}

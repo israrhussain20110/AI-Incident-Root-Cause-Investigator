@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
-import { IconCheck, IconChevron, IconCopy, IconX } from './Icons';
+import { IconArrowRight, IconCheck, IconChevron, IconCopy, IconX } from './Icons';
 
 const RISK_META = {
     'read-only': { cls: 'chip chip-ok', label: 'SAFE / READ-ONLY' },
@@ -14,12 +14,12 @@ function ConfidenceGauge({ score }) {
     const r = 17;
     const circ = 2 * Math.PI * r;
     const offset = circ * (1 - pct / 100);
-    const stroke = pct >= 70 ? '#34d399' : pct >= 40 ? '#fbbf24' : '#f87171';
+    const stroke = pct >= 70 ? 'var(--sev-ok)' : pct >= 40 ? 'var(--sev-warn)' : 'var(--sev-critical)';
 
     return (
         <div className="gauge-wrap" role="img" aria-label={`${pct} percent confidence`}>
             <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
-                <circle cx="22" cy="22" r={r} fill="none" stroke="#222938" strokeWidth="3.5" />
+                <circle cx="22" cy="22" r={r} fill="none" stroke="var(--border)" strokeWidth="3.5" />
                 <circle
                     cx="22"
                     cy="22"
@@ -36,7 +36,7 @@ function ConfidenceGauge({ score }) {
                     x="22"
                     y="26"
                     textAnchor="middle"
-                    fill="#f1f5f9"
+                    fill="var(--text-primary)"
                     fontSize="11"
                     fontWeight="600"
                     fontFamily="IBM Plex Mono, ui-monospace, monospace"
@@ -48,7 +48,37 @@ function ConfidenceGauge({ score }) {
     );
 }
 
-export default function HypothesisPanel({ incidentId }) {
+function buildCausalChain(h, breakdown, commits = [], alerts = []) {
+    const steps = [];
+    const lowTitle = (h.title || '').toLowerCase();
+    const matchedCommit = commits.find((c) => c.sha && lowTitle.includes(c.sha.slice(0, 7).toLowerCase()));
+    if (matchedCommit) {
+        steps.push({ kind: 'commit', label: `commit ${matchedCommit.sha.slice(0, 8)}`, id: matchedCommit.id });
+    }
+    const signals = Object.keys(breakdown || {});
+    if (signals.includes('config_change_detected')) {
+        steps.push({ kind: 'signal', label: 'config change' });
+    } else if (signals.includes('risky_diff_pattern')) {
+        steps.push({ kind: 'signal', label: 'risky diff' });
+    } else if (signals.includes('service_match')) {
+        steps.push({ kind: 'signal', label: 'service match' });
+    }
+    if (signals.includes('deployment_proximity') || signals.includes('log_burst_intensity')) {
+        steps.push({ kind: 'error', label: 'error burst' });
+    }
+    if (alerts.length > 0) {
+        steps.push({ kind: 'alert', label: alerts[0].alert_name, id: alerts[0].id });
+    }
+    return steps;
+}
+
+export default function HypothesisPanel({
+    incidentId,
+    commits = [],
+    alerts = [],
+    onHoverEvent,
+    onInspectEvidence,
+}) {
     const [hypotheses, setHypotheses] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -91,6 +121,15 @@ export default function HypothesisPanel({ incidentId }) {
         } finally {
             setFeedbackBusy((prev) => ({ ...prev, [hypothesisId]: false }));
         }
+    };
+
+    const resolveEvidenceItem = (label) => {
+        const low = label.toLowerCase();
+        const commit = commits.find((c) => c.id === label || (c.sha && low.includes(c.sha.slice(0, 7).toLowerCase())));
+        if (commit) return { kind: 'commit', ...commit };
+        const alert = alerts.find((a) => a.id === label || (a.alert_name && low.includes(a.alert_name.toLowerCase())));
+        if (alert) return { kind: 'alert', ...alert };
+        return { kind: 'note', text: label };
     };
 
     if (loading) {
@@ -140,6 +179,7 @@ export default function HypothesisPanel({ incidentId }) {
 
                 let evidence = [];
                 try { evidence = JSON.parse(h.supporting_evidence || '[]'); } catch { /* ignore invalid JSON */ }
+                const uniqueEvidence = [...new Set(evidence.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))))];
 
                 let breakdown = {};
                 try { breakdown = JSON.parse(h.evidence_breakdown || '{}'); } catch { /* ignore invalid JSON */ }
@@ -148,6 +188,7 @@ export default function HypothesisPanel({ incidentId }) {
                     ...Object.values(breakdown).map((v) => (typeof v === 'number' ? v : 0)),
                     1
                 );
+                const chain = h.rank === 1 ? buildCausalChain(h, breakdown, commits, alerts) : [];
 
                 return (
                     <article key={h.id} className={`hypothesis-card rank-${h.rank}`}>
@@ -190,6 +231,29 @@ export default function HypothesisPanel({ incidentId }) {
                                 </button>
                             </div>
                         </div>
+
+                        {chain.length >= 2 && (
+                            <div className="causal-chain" aria-label="Causal sequence">
+                                {chain.map((step, i) => (
+                                    <span key={`${step.label}-${i}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                        {i > 0 && <IconArrowRight width={13} height={13} style={{ color: 'var(--text-muted)' }} />}
+                                        {step.id ? (
+                                            <button
+                                                type="button"
+                                                className={`causal-node ${step.kind}`}
+                                                onMouseEnter={() => onHoverEvent?.(step.id)}
+                                                onMouseLeave={() => onHoverEvent?.(null)}
+                                                onClick={() => onInspectEvidence?.(resolveEvidenceItem(step.id))}
+                                            >
+                                                {step.label}
+                                            </button>
+                                        ) : (
+                                            <span className={`causal-node ${step.kind}`}>{step.label}</span>
+                                        )}
+                                    </span>
+                                ))}
+                            </div>
+                        )}
 
                         <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                             {h.description}
@@ -252,14 +316,26 @@ export default function HypothesisPanel({ incidentId }) {
                                     </div>
                                 )}
 
-                                {evidence.length > 0 && (
+                                {uniqueEvidence.length > 0 && (
                                     <div className="detail-section">
-                                        <div className="section-label">SUPPORTING EVIDENCE</div>
-                                        <ul className="evidence-list">
-                                            {[...new Set(evidence.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))))].map((item, i) => (
-                                                <li key={i} className="mono" style={{ fontSize: '0.8rem' }}>{item}</li>
-                                            ))}
-                                        </ul>
+                                        <div className="section-label">SUPPORTING EVIDENCE (CLICK TO INSPECT)</div>
+                                        <div className="evidence-tags">
+                                            {uniqueEvidence.map((item, i) => {
+                                                const resolved = resolveEvidenceItem(item);
+                                                return (
+                                                    <button
+                                                        key={i}
+                                                        type="button"
+                                                        className="evidence-tag"
+                                                        onMouseEnter={() => resolved.id && onHoverEvent?.(resolved.id)}
+                                                        onMouseLeave={() => onHoverEvent?.(null)}
+                                                        onClick={() => onInspectEvidence?.(resolved)}
+                                                    >
+                                                        {item}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
                                     </div>
                                 )}
 

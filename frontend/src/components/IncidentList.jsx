@@ -50,6 +50,7 @@ export default function IncidentList({ onSelect }) {
     const [search, setSearch] = useState('');
     const [offset, setOffset] = useState(0);
     const [autoRefresh, setAutoRefresh] = useState(false);
+    const [kbIndex, setKbIndex] = useState(-1);
 
     const load = useCallback(async (silent = false) => {
         if (!silent) {
@@ -80,6 +81,34 @@ export default function IncidentList({ onSelect }) {
         const timer = setInterval(() => load(true), 15000);
         return () => clearInterval(timer);
     }, [autoRefresh, load]);
+
+    // Keyboard triage navigation: j/k select row, Enter open, / search, c create
+    useEffect(() => {
+        if (showCreate) return undefined;
+        const onKey = (e) => {
+            const tag = e.target?.tagName?.toLowerCase();
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey) return;
+            if (e.key === '/') {
+                e.preventDefault();
+                document.getElementById('incident-search')?.focus();
+            } else if (e.key === 'c') {
+                e.preventDefault();
+                setShowCreate(true);
+            } else if (e.key === 'j' && incidents.length > 0) {
+                e.preventDefault();
+                setKbIndex((i) => Math.min(i + 1, incidents.length - 1));
+            } else if (e.key === 'k' && incidents.length > 0) {
+                e.preventDefault();
+                setKbIndex((i) => Math.max(i - 1, 0));
+            } else if (e.key === 'Enter' && kbIndex >= 0 && incidents[kbIndex]) {
+                e.preventDefault();
+                const target = incidents[kbIndex];
+                onSelect(target.id, target.title);
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [incidents, kbIndex, showCreate, onSelect]);
 
     // Computed strictly from real returned incident rows (R-17 / R-38)
     const stats = useMemo(() => {
@@ -243,13 +272,14 @@ export default function IncidentList({ onSelect }) {
                             <span>Evidence</span>
                             <span>Status</span>
                         </div>
-                        {incidents.map((inc) => {
+                        {incidents.map((inc, idx) => {
                             const st = statusMeta(inc.status);
                             return (
                                 <button
                                     key={inc.id}
                                     type="button"
-                                    className="incident-row"
+                                    className={`incident-row ${idx === kbIndex ? 'kb-selected' : ''}`}
+                                    onMouseEnter={() => setKbIndex(idx)}
                                     onClick={() => onSelect(inc.id, inc.title)}
                                 >
                                     <span className={severityChipClass(inc.severity)}>{inc.severity}</span>
@@ -285,9 +315,16 @@ export default function IncidentList({ onSelect }) {
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, gap: 12, flexWrap: 'wrap' }}>
-                        <span className="mono tabular" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                            Page {Math.floor(offset / PAGE_SIZE) + 1}
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                            <span className="mono tabular" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                                Page {Math.floor(offset / PAGE_SIZE) + 1}
+                            </span>
+                            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                <span className="kbd">j</span>/<span className="kbd">k</span> move
+                                <span className="kbd">/</span> search
+                                <span className="kbd">c</span> create
+                            </span>
+                        </div>
                         <div style={{ display: 'flex', gap: 8 }}>
                             <button
                                 type="button"
