@@ -44,8 +44,20 @@ async function request(method, path, body = null) {
 
 /* ── Incidents ─────────────────────── */
 export const api = {
-    listIncidents: (status) =>
-        request('GET', `/incidents${status ? `?status=${status}` : ''}`),
+    listIncidents: (params = {}) => {
+        const qs = new URLSearchParams();
+        if (typeof params === 'string') {
+            if (params) qs.set('status', params);
+        } else {
+            if (params.status) qs.set('status', params.status);
+            if (params.severity) qs.set('severity', params.severity);
+            if (params.search) qs.set('search', params.search);
+            if (params.limit != null) qs.set('limit', String(params.limit));
+            if (params.offset != null) qs.set('offset', String(params.offset));
+        }
+        const query = qs.toString();
+        return request('GET', `/incidents${query ? `?${query}` : ''}`);
+    },
 
     getIncident: (id) => request('GET', `/incidents/${id}`),
 
@@ -85,6 +97,15 @@ export const api = {
     ingestAlerts: (id, alerts) =>
         request('POST', `/incidents/${id}/alerts`, { alerts }),
 
+    listLogs: (id, params = {}) => {
+        const qs = new URLSearchParams();
+        if (params.cluster_id) qs.set('cluster_id', params.cluster_id);
+        if (params.level) qs.set('level', params.level);
+        if (params.limit != null) qs.set('limit', String(params.limit));
+        const query = qs.toString();
+        return request('GET', `/incidents/${id}/logs${query ? `?${query}` : ''}`);
+    },
+
     /* ── Analysis ──────────────────────── */
     triggerAnalysis: (id) =>
         request('POST', `/incidents/${id}/analyze`),
@@ -92,8 +113,20 @@ export const api = {
     getHypotheses: (id) =>
         request('GET', `/incidents/${id}/hypotheses`),
 
+    submitHypothesisFeedback: (incidentId, hypothesisId, data) =>
+        request('POST', `/incidents/${incidentId}/hypotheses/${hypothesisId}/feedback`, data),
+
     getTimeline: (id) =>
         request('GET', `/incidents/${id}/timeline`),
+
+    exportPostmortem: async (id, format = 'markdown') => {
+        const res = await fetch(`${BASE}/incidents/${id}/postmortem/export?format=${format}`, {
+            method: 'GET',
+            headers: { ...authHeaders() },
+        });
+        if (!res.ok) throw new Error(`Export failed: HTTP ${res.status}`);
+        return res.text();
+    },
 
     getTaskStatus: (taskId) =>
         request('GET', `/tasks/${taskId}`),

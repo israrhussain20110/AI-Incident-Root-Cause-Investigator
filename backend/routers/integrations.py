@@ -27,6 +27,8 @@ async def list_integrations() -> dict:
             "configured": settings.llm_available,
             "provider": settings.effective_llm_provider,
             "model": settings.effective_llm_model,
+            "fast_model": settings.effective_llm_fast_model,
+            "fallback_models": settings.effective_llm_fallback_models,
             "base_url": _mask_url(settings.effective_llm_base_url),
         },
         "elasticsearch": {
@@ -40,8 +42,11 @@ async def list_integrations() -> dict:
         },
         "github": {
             "configured": gh_conn.is_configured,
-            "repos": settings.github_repos.split(",") if settings.github_repos else [],
+            "repos": [r.strip() for r in settings.github_repos.split(",") if r.strip()] if settings.github_repos else [],
             "token_set": bool(settings.github_token),
+        },
+        "slack": {
+            "configured": bool(settings.slack_webhook_url),
         },
         "log_connector_active": log_conn.is_configured,
         "lookback_window_minutes": settings.connector_lookback_minutes,
@@ -120,14 +125,20 @@ async def test_integration(provider: str) -> dict:
             }
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.get("https://api.github.com/user", headers=headers)
-            if resp.status_code == 200:
+                if resp.status_code != 200:
+                    return {"status": "error", "http_status": resp.status_code}
                 user = resp.json()
+                repo_checks: dict[str, str] = {}
+                if settings.github_repos:
+                    for repo in [r.strip() for r in settings.github_repos.split(",") if r.strip()]:
+                        r_resp = await client.get(f"https://api.github.com/repos/{repo}", headers=headers)
+                        repo_checks[repo] = "ok" if r_resp.status_code == 200 else f"http_{r_resp.status_code}"
                 return {
                     "status": "ok",
                     "github_user": user.get("login"),
                     "scopes": resp.headers.get("X-OAuth-Scopes", ""),
+                    "repo_checks": repo_checks,
                 }
-            return {"status": "error", "http_status": resp.status_code}
         except Exception as e:
             return {"status": "error", "message": str(e)}
 

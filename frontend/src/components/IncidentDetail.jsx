@@ -82,6 +82,23 @@ export default function IncidentDetail({ incidentId, onBack }) {
         }
     };
 
+    const handleExport = async (format) => {
+        try {
+            const content = await api.exportPostmortem(incidentId, format);
+            const blob = new Blob([content], {
+                type: format === 'json' ? 'application/json' : 'text/markdown',
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `postmortem-${incidentId.slice(0, 8)}.${format === 'json' ? 'json' : 'md'}`;
+            a.click();
+            URL.revokeObjectURL(url);
+        } catch (err) {
+            alert(err.message);
+        }
+    };
+
     const handleDelete = async () => {
         if (!window.confirm('Delete this incident and all associated logs, commits, and hypotheses?')) {
             return;
@@ -151,6 +168,18 @@ export default function IncidentDetail({ incidentId, onBack }) {
                             ✅ Resolve & Learn
                         </button>
                     )}
+                    <button
+                        className="btn btn-secondary"
+                        onClick={() => handleExport('markdown')}
+                    >
+                        ⬇ MD
+                    </button>
+                    <button
+                        className="btn btn-secondary"
+                        onClick={() => handleExport('json')}
+                    >
+                        ⬇ JSON
+                    </button>
                     <button
                         className="btn btn-danger"
                         disabled={deleting}

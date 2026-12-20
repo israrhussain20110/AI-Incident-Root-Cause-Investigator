@@ -149,13 +149,42 @@ async def run_evaluation() -> EvalSummary:
                         if i == 0:
                             result.top1_match = True
 
-                # Evidence validation
+                # Real evidence grounding validation against ingested benchmark records
+                valid_tokens: set[str] = set()
+                for c in benchmark["commits"]:
+                    valid_tokens.add(c["sha"][:7].lower())
+                    valid_tokens.add(c["sha"][:8].lower())
+                    valid_tokens.add(c["sha"].lower())
+                    valid_tokens.add(c["message"].lower()[:40])
+                for a in benchmark["alerts"]:
+                    valid_tokens.add(a["alert_name"].lower())
+                    valid_tokens.add(a["source"].lower())
+                for line in benchmark["logs"]:
+                    valid_tokens.add(line.lower()[:40])
+
+                # Also accept UUIDs of stored ORM objects referenced by deterministic engine
+                for model_rows in (
+                    (await db.execute(select(GitCommit.id).where(GitCommit.incident_id == incident.id))).all(),
+                    (await db.execute(select(MonitoringAlert.id).where(MonitoringAlert.incident_id == incident.id))).all(),
+                    (await db.execute(select(LogEntry.id).where(LogEntry.incident_id == incident.id))).all(),
+                ):
+                    for row in model_rows:
+                        valid_tokens.add(str(row[0]).lower())
+                for evt in timeline:
+                    valid_tokens.add(str(evt.id).lower())
+
                 for h in hypotheses:
                     if h.supporting_evidence:
                         try:
                             evidence = json.loads(h.supporting_evidence)
-                            result.evidence_citations_total += len(evidence)
-                            result.evidence_citations_valid += len(evidence)  # Simplified
+                            for item in evidence:
+                                result.evidence_citations_total += 1
+                                text_item = str(item).lower()
+                                is_grounded = any(tok and tok in text_item for tok in valid_tokens)
+                                if is_grounded:
+                                    result.evidence_citations_valid += 1
+                                else:
+                                    result.hallucination_count += 1
                         except json.JSONDecodeError:
                             pass
 

@@ -39,6 +39,8 @@ class IncidentResponse(BaseModel):
     postmortem_summary: Optional[str] = None
     affected_services: Optional[str] = None
     fix_applied: Optional[str] = None
+    group_key: Optional[str] = None
+    repo_name: Optional[str] = None
     log_count: int = 0
     commit_count: int = 0
     alert_count: int = 0

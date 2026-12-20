@@ -42,7 +42,19 @@ logger = structlog.get_logger()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / shutdown lifecycle."""
-    logger.info("starting_up", version="1.0.0")
+    logger.info("starting_up", version="1.0.0", env=settings.app_env)
+
+    # Fail closed in production if critical auth secrets are missing
+    if settings.app_env.lower() == "production":
+        missing = []
+        if not settings.api_key:
+            missing.append("API_KEY")
+        if not settings.webhook_secret:
+            missing.append("WEBHOOK_SECRET")
+        if missing:
+            raise RuntimeError(
+                f"Production startup refused: missing required security env var(s): {', '.join(missing)}"
+            )
 
     # Ensure data directory exists
     settings.data_dir
@@ -78,6 +90,10 @@ from middleware import (
     SecureHeadersMiddleware,
     BodySizeLimitMiddleware,
 )
+from middleware.metrics import MetricsMiddleware
+
+# Prometheus metrics collection
+app.add_middleware(MetricsMiddleware)
 
 # Secure headers on every response
 app.add_middleware(SecureHeadersMiddleware)

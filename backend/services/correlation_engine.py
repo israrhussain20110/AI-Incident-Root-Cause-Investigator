@@ -13,6 +13,7 @@ import structlog
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from models.log_entry import LogEntry
 from models.git_commit import GitCommit
 from models.alert import MonitoringAlert
@@ -59,11 +60,18 @@ class CorrelationEngine:
     CONFIG_CHANGE_SCORE = 20
     ALERT_PRECEDENCE_SCORE = 20
     LOG_BURST_SCORE = 15
+    RISKY_DIFF_SCORE = 15
+    SERVICE_DEPENDENCY_SCORE = 15
     ERROR_ESCALATION_SCORE = 10
 
     CONFIG_FILE_PATTERNS = (
         ".yml", ".yaml", ".json", ".toml", ".env", ".ini", ".conf",
         "dockerfile", "nginx", "config/",
+    )
+    RISKY_DIFF_KEYWORDS = (
+        "max_connections", "pool_size", "max_pool", "timeout", "retry",
+        "secret", "jwt_secret", "heap", "memory", "oom", "eviction",
+        "upstream", "rate_limit", "circuit_breaker",
     )
 
     async def correlate(
@@ -105,12 +113,17 @@ class CorrelationEngine:
                         commit.id,
                     )
 
-        # ── Rule 2: Service Match & Config Change Detection ──────────────
+        # ── Rule 2: Service Match, Dependency Graph & Config Change ──────
         error_sources = {e.source for e in error_entries if e.source}
         alert_sources = {a.source for a in alerts if a.source}
         all_sources = error_sources | alert_sources
+        dep_map = self._load_service_dependencies()
+        upstream_deps: set[str] = set()
+        for src in all_sources:
+            upstream_deps.update(dep_map.get(src.lower(), []))
 
         for commit in commits:
+            files: list[str] = []
             if commit.files_changed:
                 try:
                     files = json.loads(commit.files_changed)
@@ -127,6 +140,17 @@ class CorrelationEngine:
                         cand.add_signal("service_match", self.SERVICE_MATCH_SCORE, commit.id)
                         break
 
+                if upstream_deps:
+                    for dep in upstream_deps:
+                        if any(dep.lower() in f.lower() for f in files):
+                            cand = self._get_or_create_candidate(
+                                candidates, commit.id, "commit",
+                                f"Commit {commit.sha[:8]}: {commit.message[:100]}",
+                                f"Changed upstream dependency matching: {dep}"
+                            )
+                            cand.add_signal("service_dependency", self.SERVICE_DEPENDENCY_SCORE, commit.id)
+                            break
+
                 config_files = [
                     f for f in files
                     if any(pat in f.lower() for pat in self.CONFIG_FILE_PATTERNS)
@@ -138,6 +162,16 @@ class CorrelationEngine:
                         f"Modified config files: {', '.join(config_files[:3])}"
                     )
                     cand.add_signal("config_change_detected", self.CONFIG_CHANGE_SCORE, commit.id)
+
+            diff_text = f"{commit.message or ''} {commit.diff_summary or ''}".lower()
+            matched_kw = [kw for kw in self.RISKY_DIFF_KEYWORDS if kw in diff_text]
+            if matched_kw:
+                cand = self._get_or_create_candidate(
+                    candidates, commit.id, "commit",
+                    f"Commit {commit.sha[:8]}: {commit.message[:100]}",
+                    f"Risky change keywords: {', '.join(matched_kw[:3])}"
+                )
+                cand.add_signal("risky_diff_pattern", self.RISKY_DIFF_SCORE, commit.id)
 
         # ── Rule 3: Alert Precedence ─────────────────────────────────────
         error_clusters = [c for c in log_clusters if c.get("severity") in ("ERROR", "FATAL", "CRITICAL")]
@@ -269,3 +303,19 @@ class CorrelationEngine:
         if dt.tzinfo is None:
             return dt.replace(tzinfo=timezone.utc)
         return dt
+
+    @staticmethod
+    def _load_service_dependencies() -> dict[str, list[str]]:
+        if not settings.service_dependencies:
+            return {}
+        try:
+            raw = json.loads(settings.service_dependencies)
+            if isinstance(raw, dict):
+                return {
+                    str(k).lower(): [str(v) for v in vals]
+                    for k, vals in raw.items()
+                    if isinstance(vals, list)
+                }
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return {}

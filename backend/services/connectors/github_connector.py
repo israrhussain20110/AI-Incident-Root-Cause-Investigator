@@ -89,7 +89,7 @@ class GitHubConnector:
 
                 sem = asyncio.Semaphore(5)
 
-                async def _files_for(sha: str) -> list[str]:
+                async def _files_for(sha: str) -> tuple[list[str], str]:
                     async with sem:
                         return await self._fetch_commit_files(client, repo, sha, headers)
 
@@ -98,7 +98,7 @@ class GitHubConnector:
                 )
 
             results: list[dict] = []
-            for c, files_changed in zip(commits_data, files_per_commit):
+            for c, (files_changed, patch_summary) in zip(commits_data, files_per_commit):
                 sha = c.get("sha", "")
                 commit_info = c.get("commit", {})
                 author = commit_info.get("author", {})
@@ -109,7 +109,7 @@ class GitHubConnector:
                     "message": commit_info.get("message", ""),
                     "timestamp": author.get("date", since.isoformat()),
                     "files_changed": files_changed,
-                    "diff_summary": f"Commit from {repo}",
+                    "diff_summary": patch_summary or f"Commit from {repo}",
                 })
 
             logger.info(
@@ -133,15 +133,23 @@ class GitHubConnector:
 
     async def _fetch_commit_files(
         self, client: httpx.AsyncClient, repo: str, sha: str, headers: dict
-    ) -> list[str]:
-        """Fetch the list of files changed in a specific commit using shared client."""
+    ) -> tuple[list[str], str]:
+        """Fetch changed filenames and a bounded patch summary for risk scoring."""
         if not sha:
-            return []
+            return [], ""
         url = f"{_GITHUB_API}/repos/{repo}/commits/{sha}"
         try:
             resp = await client.get(url, headers=headers)
             resp.raise_for_status()
             data = resp.json()
-            return [f.get("filename", "") for f in data.get("files", [])]
+            files = data.get("files", [])
+            names = [f.get("filename", "") for f in files]
+            snippets = []
+            for f in files[:5]:
+                patch = f.get("patch")
+                if patch:
+                    snippets.append(f"{f.get('filename', '')}:\n{patch[:300]}")
+            summary = "\n".join(snippets)[:1200] if snippets else f"Commit from {repo}"
+            return names, summary
         except Exception:
-            return []
+            return [], f"Commit from {repo}"

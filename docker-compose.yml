@@ -7,24 +7,28 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - backend-data:/app/data # Persist SQLite + ChromaDB
-      - ./backend:/app         # Live-reload source during development
+      - backend-data:/app/data         # Persist SQLite + ChromaDB
+      - hf-cache:/cache/huggingface    # Persist embedding model across rebuilds
+      - ./backend:/app                 # Live-reload source during development
     environment:
+      - APP_ENV=${APP_ENV:-development}
       - DATABASE_URL=sqlite+aiosqlite:///./data/incident_investigator.db
       - CHROMA_PERSIST_DIR=./data/chroma
       - EMBEDDING_MODEL=all-MiniLM-L6-v2
       - LOG_LEVEL=info
-      - HF_HOME=/tmp/hf_cache
-      - SENTENCE_TRANSFORMERS_HOME=/tmp/st_cache
+      - HF_HOME=/cache/huggingface
+      - SENTENCE_TRANSFORMERS_HOME=/cache/huggingface
       # LLM Provider (OpenRouter, OpenAI, DeepSeek, or any OpenAI-compatible API)
       - LLM_PROVIDER=${LLM_PROVIDER:-auto}
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
       - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - LLM_FAST_MODEL=${LLM_FAST_MODEL:-}
       # OpenRouter support
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_BASE_URL=${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openai/gpt-4o-mini}
+      - OPENROUTER_FALLBACK_MODELS=${OPENROUTER_FALLBACK_MODELS:-}
       - OPENROUTER_SITE_URL=${OPENROUTER_SITE_URL:-http://localhost:5173}
       - OPENROUTER_APP_NAME=${OPENROUTER_APP_NAME:-AI Incident Root Cause Investigator}
       # Security (set in .env to enable auth)
@@ -32,6 +36,18 @@ services:
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
       - RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-120}
+      # Connectors & Integrations
+      - ELASTICSEARCH_URL=${ELASTICSEARCH_URL:-}
+      - ELASTICSEARCH_TOKEN=${ELASTICSEARCH_TOKEN:-}
+      - ELASTICSEARCH_INDEX=${ELASTICSEARCH_INDEX:-logs-*}
+      - LOKI_URL=${LOKI_URL:-}
+      - LOKI_TOKEN=${LOKI_TOKEN:-}
+      - LOKI_DEFAULT_QUERY=${LOKI_DEFAULT_QUERY:-{job=~".+"} |~ "(?i)(error|fatal|critical|panic)"}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GITHUB_REPOS=${GITHUB_REPOS:-}
+      - GITHUB_REPO_SERVICES=${GITHUB_REPO_SERVICES:-}
+      - SERVICE_DEPENDENCIES=${SERVICE_DEPENDENCIES:-}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
     user: "0:0"  # Run as root for dev bind-mount compatibility
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     restart: unless-stopped
@@ -55,3 +71,4 @@ services:
 
 volumes:
   backend-data:
+  hf-cache:

@@ -1,12 +1,13 @@
 """
-Log Connector — pulls logs from Elasticsearch or Grafana Loki APIs.
-Used to auto-enrich incidents with relevant logs from production systems.
+Log Connector — pulls logs from Elasticsearch and/or Grafana Loki APIs.
+Supports concurrent multi-backend querying, safe ECS field extraction, and pagination.
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 import structlog
@@ -15,14 +16,26 @@ from config import settings
 
 logger = structlog.get_logger()
 
-# Reusable timeout for external HTTP calls
 _TIMEOUT = httpx.Timeout(15.0, connect=5.0)
+
+
+def _extract_nested(src: dict[str, Any], dotted_key: str) -> Any:
+    """Read flat dotted keys ('service.name') or nested dicts ({'service': {'name': ...}})."""
+    if dotted_key in src:
+        return src[dotted_key]
+    current: Any = src
+    for part in dotted_key.split("."):
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
+            return None
+    return current
 
 
 class LogConnector:
     """
-    Pulls logs from Elasticsearch or Loki within a time window around an incident.
-    Supports both adapters; uses whichever is configured.
+    Pulls logs from Elasticsearch and/or Loki within a time window around an incident.
+    Queries all configured backends concurrently.
     """
 
     async def fetch_logs(
@@ -32,23 +45,35 @@ class LogConnector:
         query_filter: Optional[str] = None,
         max_results: int = 200,
     ) -> list[str]:
-        """
-        Fetch log lines from the configured backend.
-        Returns raw log strings ready for ingestion.
-        """
+        """Fetch log lines from all configured backends."""
         window = lookback_minutes or settings.connector_lookback_minutes
+        tasks = []
 
         if settings.elasticsearch_url:
-            return await self._fetch_from_elasticsearch(
-                incident_time, window, query_filter, max_results
+            tasks.append(
+                self._fetch_from_elasticsearch(
+                    incident_time, window, query_filter, max_results
+                )
             )
-        elif settings.loki_url:
-            return await self._fetch_from_loki(
-                incident_time, window, query_filter, max_results
+        if settings.loki_url:
+            tasks.append(
+                self._fetch_from_loki(
+                    incident_time, window, query_filter, max_results
+                )
             )
-        else:
+
+        if not tasks:
             logger.info("log_connector_no_backend_configured")
             return []
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        merged: list[str] = []
+        for res in results:
+            if isinstance(res, list):
+                merged.extend(res)
+            elif isinstance(res, Exception):
+                logger.error("log_connector_backend_failed", error=str(res))
+        return merged[: max_results * len(tasks)]
 
     @property
     def is_configured(self) -> bool:
@@ -63,11 +88,10 @@ class LogConnector:
         query_filter: Optional[str],
         max_results: int,
     ) -> list[str]:
-        """Query Elasticsearch _search API for logs in the incident window."""
+        """Query Elasticsearch _search API with search_after pagination."""
         start = incident_time - timedelta(minutes=lookback_minutes)
         end = incident_time + timedelta(minutes=10)
 
-        # Build ES query
         must_clauses: list[dict] = [
             {
                 "range": {
@@ -78,37 +102,52 @@ class LogConnector:
                 }
             }
         ]
-
         if query_filter:
-            must_clauses.append({"query_string": {"query": query_filter}})
-
-        body = {
-            "size": max_results,
-            "sort": [{"@timestamp": "asc"}],
-            "query": {"bool": {"must": must_clauses}},
-        }
+            must_clauses.append({"simple_query_string": {"query": query_filter}})
 
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if settings.elasticsearch_token:
             headers["Authorization"] = f"Bearer {settings.elasticsearch_token}"
 
         url = f"{settings.elasticsearch_url.rstrip('/')}/{settings.elasticsearch_index}/_search"
+        page_size = min(max_results, 100)
+        lines: list[str] = []
+        search_after: Optional[list[Any]] = None
 
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                resp = await client.post(url, json=body, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
+                while len(lines) < max_results:
+                    body: dict[str, Any] = {
+                        "size": min(page_size, max_results - len(lines)),
+                        "sort": [{"@timestamp": "asc"}],
+                        "query": {"bool": {"must": must_clauses}},
+                    }
+                    if search_after is not None:
+                        body["search_after"] = search_after
 
-            hits = data.get("hits", {}).get("hits", [])
-            lines: list[str] = []
-            for hit in hits:
-                src = hit.get("_source", {})
-                ts = src.get("@timestamp", "")
-                level = src.get("level", src.get("log.level", ""))
-                message = src.get("message", src.get("log", str(src)))
-                source = src.get("service.name", src.get("host.name", ""))
-                lines.append(f"[{ts}] {level.upper()} [{source}] {message}")
+                    resp = await client.post(url, json=body, headers=headers)
+                    resp.raise_for_status()
+                    hits = resp.json().get("hits", {}).get("hits", [])
+                    if not hits:
+                        break
+
+                    for hit in hits:
+                        src = hit.get("_source", {}) or {}
+                        ts = src.get("@timestamp", "")
+                        raw_level = _extract_nested(src, "level") or _extract_nested(src, "log.level") or ""
+                        level = raw_level.upper() if isinstance(raw_level, str) else str(raw_level).upper()
+                        message = src.get("message", src.get("log", str(src)))
+                        source = (
+                            _extract_nested(src, "service.name")
+                            or _extract_nested(src, "host.name")
+                            or ""
+                        )
+                        lines.append(f"[{ts}] {level} [{source}] {message}")
+
+                    last_sort = hits[-1].get("sort")
+                    if not last_sort or len(hits) < page_size:
+                        break
+                    search_after = last_sort
 
             logger.info(
                 "elasticsearch_logs_fetched",
@@ -116,10 +155,9 @@ class LogConnector:
                 window_start=start.isoformat(),
             )
             return lines
-
         except Exception as e:
             logger.error("elasticsearch_fetch_failed", error=str(e))
-            return []
+            return lines
 
     # ── Loki (Grafana) Adapter ───────────────────────────────────────────
 
@@ -130,46 +168,55 @@ class LogConnector:
         query_filter: Optional[str],
         max_results: int,
     ) -> list[str]:
-        """Query Grafana Loki query_range API for logs in the incident window."""
+        """Query Grafana Loki query_range API with nanosecond cursor pagination."""
         start = incident_time - timedelta(minutes=lookback_minutes)
         end = incident_time + timedelta(minutes=10)
 
-        # Convert to nanosecond Unix timestamps (Loki format)
-        start_ns = int(start.timestamp() * 1e9)
+        cursor_ns = int(start.timestamp() * 1e9)
         end_ns = int(end.timestamp() * 1e9)
-
-        # Default LogQL query or use provided filter
-        logql = query_filter or '{job=~".+"} |~ "(?i)(error|fatal|critical|panic)"'
-
-        params = {
-            "query": logql,
-            "start": str(start_ns),
-            "end": str(end_ns),
-            "limit": str(max_results),
-            "direction": "forward",
-        }
+        logql = query_filter or settings.loki_default_query
 
         headers: dict[str, str] = {}
         if settings.loki_token:
             headers["Authorization"] = f"Bearer {settings.loki_token}"
 
         url = f"{settings.loki_url.rstrip('/')}/loki/api/v1/query_range"
+        lines: list[str] = []
 
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                resp = await client.get(url, params=params, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
+                while len(lines) < max_results and cursor_ns < end_ns:
+                    batch_limit = min(max_results - len(lines), 100)
+                    params = {
+                        "query": logql,
+                        "start": str(cursor_ns),
+                        "end": str(end_ns),
+                        "limit": str(batch_limit),
+                        "direction": "forward",
+                    }
+                    resp = await client.get(url, params=params, headers=headers)
+                    resp.raise_for_status()
+                    streams = resp.json().get("data", {}).get("result", [])
+                    if not streams:
+                        break
 
-            lines: list[str] = []
-            for stream in data.get("data", {}).get("result", []):
-                stream_labels = stream.get("stream", {})
-                source = stream_labels.get("job", stream_labels.get("app", ""))
-                for ts_ns, line in stream.get("values", []):
-                    ts = datetime.fromtimestamp(
-                        int(ts_ns) / 1e9, tz=timezone.utc
-                    ).strftime("%Y-%m-%dT%H:%M:%S")
-                    lines.append(f"[{ts}] [{source}] {line}")
+                    batch_count = 0
+                    max_ts_ns = cursor_ns
+                    for stream in streams:
+                        stream_labels = stream.get("stream", {}) or {}
+                        source = stream_labels.get("job", stream_labels.get("app", ""))
+                        for ts_ns_str, line in stream.get("values", []):
+                            ts_ns_int = int(ts_ns_str)
+                            max_ts_ns = max(max_ts_ns, ts_ns_int)
+                            ts = datetime.fromtimestamp(
+                                ts_ns_int / 1e9, tz=timezone.utc
+                            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                            lines.append(f"[{ts}] [{source}] {line}")
+                            batch_count += 1
+
+                    if batch_count < batch_limit or max_ts_ns <= cursor_ns:
+                        break
+                    cursor_ns = max_ts_ns + 1
 
             logger.info(
                 "loki_logs_fetched",
@@ -177,7 +224,6 @@ class LogConnector:
                 window_start=start.isoformat(),
             )
             return lines
-
         except Exception as e:
             logger.error("loki_fetch_failed", error=str(e))
-            return []
+            return lines

@@ -34,6 +34,14 @@ const PROVIDERS = [
         docsLink: 'https://docs.github.com/en/rest',
         envVars: ['GITHUB_TOKEN', 'GITHUB_REPOS'],
     },
+    {
+        id: 'slack',
+        name: 'Slack Notifications',
+        icon: '💬',
+        description: 'Send automated incident alerts and top root cause hypotheses to a Slack channel.',
+        docsLink: 'https://api.slack.com/messaging/webhooks',
+        envVars: ['SLACK_WEBHOOK_URL'],
+    },
 ];
 
 export default function IntegrationsPage() {
@@ -168,6 +176,10 @@ export default function IntegrationsPage() {
                                             <>
                                                 <div>Provider: {details.provider || '—'}</div>
                                                 <div>Model: {details.model || '—'}</div>
+                                                {details.fast_model && <div>Fast Model: {details.fast_model}</div>}
+                                                {details.fallback_models?.length > 0 && (
+                                                    <div>Fallbacks: {details.fallback_models.join(', ')}</div>
+                                                )}
                                                 <div>Endpoint: {details.base_url || '—'}</div>
                                             </>
                                         )}
@@ -215,6 +227,13 @@ export default function IntegrationsPage() {
                                         {result.status === 'ok'
                                             ? `✓ Connected${result.github_user ? ` as ${result.github_user}` : result.model ? ` (${result.provider}: ${result.model})` : ''}`
                                             : `✗ ${result.message || 'Connection failed'}`}
+                                        {result.repo_checks && Object.keys(result.repo_checks).length > 0 && (
+                                            <div style={{ marginTop: 4, fontSize: '0.75rem' }}>
+                                                {Object.entries(result.repo_checks).map(([repo, st]) => (
+                                                    <div key={repo}>{repo}: {st}</div>
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
                                 )}
 

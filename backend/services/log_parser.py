@@ -131,8 +131,40 @@ class LogParser:
         return self._parse_generic(line)
 
     def parse_batch(self, lines: list[str]) -> list[dict]:
-        """Parse a batch of log lines."""
-        return [self.parse_line(line) for line in lines if line.strip()]
+        """Parse a batch of log lines (grouping multiline stack traces first)."""
+        grouped = self.group_multiline_logs(lines)
+        return [self.parse_line(line) for line in grouped if line.strip()]
+
+    @staticmethod
+    def group_multiline_logs(lines: list[str]) -> list[str]:
+        """
+        Merge multiline stack traces (Python tracebacks, Java/Node stack frames,
+        indented continuation lines, and final Python exception lines) onto their
+        preceding log entry.
+        """
+        continuation_re = re.compile(
+            r"^(?:\s+|at\s+\S+\(|Caused by:|Traceback \(most recent call last\):|\.\.\.\s+\d+\s+more)"
+        )
+        py_exc_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt|Failure):")
+        grouped: list[str] = []
+        in_traceback = False
+        for raw in lines:
+            if not raw.strip():
+                in_traceback = False
+                continue
+            if grouped and (
+                continuation_re.match(raw)
+                or (in_traceback and py_exc_re.match(raw))
+            ):
+                grouped[-1] = f"{grouped[-1]}\n{raw.rstrip()}"
+                if "Traceback (most recent call last):" in raw or raw.lstrip().startswith('File "'):
+                    in_traceback = True
+                elif py_exc_re.match(raw):
+                    in_traceback = False
+            else:
+                grouped.append(raw.rstrip())
+                in_traceback = "Traceback (most recent call last):" in raw
+        return grouped
 
     def _parse_json(self, line: str) -> Optional[dict]:
         try:

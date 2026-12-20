@@ -5,6 +5,7 @@ Uses TF-IDF vectors and cosine similarity for within-window grouping.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.log_entry import LogEntry
 
 logger = structlog.get_logger()
+
+
+_TEMPLATE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<UUID>"),
+    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"), "<IP>"),
+    (re.compile(r"\b0x[0-9a-fA-F]+\b"), "<HEX>"),
+    (re.compile(r"\b[0-9a-fA-F]{12,}\b"), "<HASH>"),
+    (re.compile(r"\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|%)\b"), "<METRIC>"),
+    (re.compile(r"\b\d{3,}\b"), "<NUM>"),
+]
+
+
+def normalize_log_template(text: str) -> str:
+    """Drain3-style template normalization so dynamic values cluster together."""
+    out = text
+    for pat, token in _TEMPLATE_PATTERNS:
+        out = pat.sub(token, out)
+    return out
 
 
 class LogCluster:
@@ -179,7 +198,10 @@ class LogClusterer:
                 cluster.add_entry(e)
             return [cluster]
 
-        messages = [e.parsed_message or e.raw_text for e in entries]
+        messages = [
+            normalize_log_template(e.parsed_message or e.raw_text)
+            for e in entries
+        ]
 
         try:
             from sklearn.feature_extraction.text import TfidfVectorizer

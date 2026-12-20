@@ -52,6 +52,10 @@ class Incident(Base):
     affected_services: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON
     fix_applied: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # Webhook deduplication & repo mapping
+    group_key: Mapped[str | None] = mapped_column(String(300), nullable=True, index=True)
+    repo_name: Mapped[str | None] = mapped_column(String(300), nullable=True, index=True)
+
     # Relationships
     log_entries: Mapped[list["LogEntry"]] = relationship(  # noqa: F821
         back_populates="incident", cascade="all, delete-orphan"

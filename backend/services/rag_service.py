@@ -48,16 +48,27 @@ class RAGService:
 
         for collection in ["log_clusters", "commits", "alerts", "past_incidents"]:
             try:
+                if collection == "past_incidents":
+                    where = {"incident_id": {"$ne": incident_id}}
+                else:
+                    where = {"incident_id": incident_id}
+
                 results = await self.vector_store.query_similar(
                     collection=collection,
                     query_embedding=query_embedding,
                     top_k=self.top_k,
+                    where=where,
                 )
-                # Filter out results from the same incident (for past_incidents)
+                # Defense-in-depth client-side isolation in case a backend ignores `where`
                 if collection == "past_incidents":
                     results = [
                         r for r in results
                         if r.get("metadata", {}).get("incident_id") != incident_id
+                    ]
+                else:
+                    results = [
+                        r for r in results
+                        if r.get("metadata", {}).get("incident_id") in (None, incident_id)
                     ]
                 if results:
                     context[collection] = results

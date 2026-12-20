@@ -24,6 +24,7 @@ logger = structlog.get_logger()
 PUBLIC_PATHS: set[str] = {
     "/health",
     "/ready",
+    "/metrics",
     "/docs",
     "/openapi.json",
     "/redoc",

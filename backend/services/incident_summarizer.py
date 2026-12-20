@@ -12,6 +12,7 @@ import structlog
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from models.incident import Incident
 from models.log_entry import LogEntry
 from models.git_commit import GitCommit
@@ -19,6 +20,7 @@ from models.alert import MonitoringAlert
 from models.hypothesis import RootCauseHypothesis
 from services.embedding_service import EmbeddingService
 from services.llm_client import LLMClient
+from services.sanitizer import wrap_untrusted
 from services.vector_store import VectorStoreInterface
 
 logger = structlog.get_logger()
@@ -124,12 +126,15 @@ class IncidentSummarizer:
             else str(incident.severity)
         )
 
-        user_prompt = (
-            f"Incident Title: {incident.title}\n"
-            f"Severity: {severity_val}\n"
-            f"Description: {incident.description}\n"
-            f"Fix Applied: {incident.fix_applied or 'Not specified'}\n\n"
-            f"Context:\n{context}"
+        user_prompt = wrap_untrusted(
+            "incident_postmortem_data",
+            (
+                f"Incident Title: {incident.title}\n"
+                f"Severity: {severity_val}\n"
+                f"Description: {incident.description}\n"
+                f"Fix Applied: {incident.fix_applied or 'Not specified'}\n\n"
+                f"Context:\n{context}"
+            ),
         )
 
         result = await self.llm.complete_json(
@@ -137,6 +142,7 @@ class IncidentSummarizer:
                 {"role": "system", "content": POSTMORTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
             ],
+            model_override=settings.effective_llm_fast_model,
         )
 
         if result:

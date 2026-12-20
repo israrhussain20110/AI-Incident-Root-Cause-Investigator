@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from database import get_db
-from models.incident import Incident, IncidentStatus
+from models.incident import Incident, IncidentSeverity, IncidentStatus
 from models.log_entry import LogEntry
 from models.git_commit import GitCommit
 from models.alert import MonitoringAlert
@@ -47,6 +47,8 @@ async def create_incident(
 @router.get("", response_model=list[IncidentListResponse])
 async def list_incidents(
     status: Optional[IncidentStatus] = None,
+    severity: Optional[IncidentSeverity] = None,
+    search: Optional[str] = Query(None, max_length=200),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
@@ -54,6 +56,11 @@ async def list_incidents(
     stmt = select(Incident).order_by(Incident.created_at.desc())
     if status:
         stmt = stmt.where(Incident.status == status)
+    if severity:
+        stmt = stmt.where(Incident.severity == severity)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(Incident.title.ilike(like) | Incident.description.ilike(like))
     stmt = stmt.limit(limit).offset(offset)
     result = await db.execute(stmt)
     incidents = result.scalars().all()
@@ -119,6 +126,111 @@ async def resolve_incident(
     await db.flush()
     await db.refresh(incident)
     return _to_response(incident, await _get_counts(db, incident_id))
+
+
+@router.get("/{incident_id}/postmortem/export")
+async def export_postmortem(
+    incident_id: str,
+    format: str = Query("markdown", pattern=r"^(markdown|json)$"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Export incident summary, postmortem, and ranked hypotheses as Markdown or JSON."""
+    incident = await _get_or_404(db, incident_id)
+    hyps_res = await db.execute(
+        select(RootCauseHypothesis)
+        .where(RootCauseHypothesis.incident_id == incident_id)
+        .order_by(RootCauseHypothesis.rank)
+    )
+    hyps = list(hyps_res.scalars().all())
+    pm = {}
+    if incident.postmortem_summary:
+        try:
+            pm = json.loads(incident.postmortem_summary)
+        except json.JSONDecodeError:
+            pm = {"summary": incident.postmortem_summary}
+
+    severity_val = (
+        incident.severity.value
+        if hasattr(incident.severity, "value")
+        else str(incident.severity)
+    )
+    status_val = (
+        incident.status.value
+        if hasattr(incident.status, "value")
+        else str(incident.status)
+    )
+
+    if format == "json":
+        payload = {
+            "id": incident.id,
+            "title": incident.title,
+            "severity": severity_val,
+            "status": status_val,
+            "created_at": incident.created_at.isoformat(),
+            "resolved_at": incident.resolved_at.isoformat() if incident.resolved_at else None,
+            "fix_applied": incident.fix_applied,
+            "postmortem": pm,
+            "hypotheses": [
+                {
+                    "rank": h.rank,
+                    "title": h.title,
+                    "confidence_score": h.confidence_score,
+                    "confidence_source": h.confidence_source,
+                    "suggested_fix": h.suggested_fix,
+                    "feedback_status": h.feedback_status,
+                }
+                for h in hyps
+            ],
+        }
+        return Response(
+            content=json.dumps(payload, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="postmortem-{incident.id[:8]}.json"'},
+        )
+
+    lines = [
+        f"# Incident Postmortem: {incident.title}",
+        "",
+        f"- **Severity:** {severity_val}",
+        f"- **Status:** {status_val}",
+        f"- **Created:** {incident.created_at.isoformat()}",
+        f"- **Resolved:** {incident.resolved_at.isoformat() if incident.resolved_at else 'Open'}",
+        f"- **Fix Applied:** {incident.fix_applied or 'N/A'}",
+        "",
+    ]
+    if pm:
+        lines.extend([
+            "## Postmortem Summary",
+            pm.get("summary", ""),
+            "",
+            f"- **Root Cause:** {pm.get('root_cause', 'N/A')}",
+            f"- **Detection:** {pm.get('detection_method', 'N/A')}",
+            f"- **Resolution:** {pm.get('resolution', 'N/A')}",
+        ])
+        if pm.get("lessons_learned"):
+            lines.append("- **Lessons Learned:**")
+            for lesson in pm["lessons_learned"]:
+                lines.append(f"  - {lesson}")
+        lines.append("")
+
+    if hyps:
+        lines.append("## Root Cause Hypotheses")
+        for h in hyps:
+            fb = f" [{h.feedback_status}]" if h.feedback_status else ""
+            lines.append(
+                f"{h.rank}. **{h.title}** ({h.confidence_score:.0%}, `{h.confidence_source}`){fb}"
+            )
+            if h.suggested_fix:
+                lines.append(f"   - Fix: {h.suggested_fix}")
+            if h.auto_fix_snippet:
+                lines.append(f"   - Snippet: `{h.auto_fix_snippet}`")
+        lines.append("")
+
+    return Response(
+        content="\n".join(lines),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="postmortem-{incident.id[:8]}.md"'},
+    )
 
 
 @router.delete("/{incident_id}")
@@ -197,6 +309,8 @@ def _to_response(
         "postmortem_summary": incident.postmortem_summary,
         "affected_services": incident.affected_services,
         "fix_applied": incident.fix_applied,
+        "group_key": incident.group_key,
+        "repo_name": incident.repo_name,
     }
     if counts:
         data.update(counts)
