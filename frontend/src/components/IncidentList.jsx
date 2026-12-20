@@ -319,8 +319,9 @@ export default function IncidentList({ onSelect }) {
                             <span className="mono tabular" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                                 Page {Math.floor(offset / PAGE_SIZE) + 1}
                             </span>
-                            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                 <span className="kbd">j</span>/<span className="kbd">k</span> move
+                                <span className="kbd">Enter</span> open
                                 <span className="kbd">/</span> search
                                 <span className="kbd">c</span> create
                             </span>
