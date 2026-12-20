@@ -78,13 +78,23 @@ export default function App() {
       />
 
       <aside className={`sidebar ${mobileNavOpen ? 'open' : ''}`} aria-label="Workspace sidebar">
-        <button type="button" className="sidebar-brand" onClick={goBack}>
-          <span className="brand-glyph" aria-hidden="true">IR</span>
-          <span>
-            <span className="brand-name">Incident RCA</span>
-            <span className="brand-sub">Investigation Console</span>
-          </span>
-        </button>
+        <div className="sidebar-head-row">
+          <button type="button" className="sidebar-brand" onClick={goBack}>
+            <span className="brand-glyph" aria-hidden="true">IR</span>
+            <span>
+              <span className="brand-name">Incident RCA</span>
+              <span className="brand-sub">Investigation Console</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm sidebar-close-btn"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <IconX />
+          </button>
+        </div>
 
         <nav aria-label="Main navigation">
           <div className="sidebar-section">

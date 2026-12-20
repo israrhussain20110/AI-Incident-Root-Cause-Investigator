@@ -43,7 +43,7 @@ class CorrelationCandidate:
     def add_signal(self, signal_name: str, score: float, evidence_id: str = "") -> None:
         self.score_breakdown[signal_name] = score
         self.total_score += score
-        if evidence_id:
+        if evidence_id and evidence_id not in self.evidence_ids:
             self.evidence_ids.append(evidence_id)
 
 

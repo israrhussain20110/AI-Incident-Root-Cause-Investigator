@@ -1,10 +1,13 @@
 import { useState, useRef } from 'react';
 import { api } from '../api';
+import { IconAlert, IconCommit, IconLog, IconUpload } from './Icons';
 
 export default function IngestionPanel({ incidentId, onIngested }) {
     return (
         <div className="ingest-grid">
-            <LogIngestion incidentId={incidentId} onDone={onIngested} />
+            <div className="ingest-full">
+                <LogIngestion incidentId={incidentId} onDone={onIngested} />
+            </div>
             <CommitIngestion incidentId={incidentId} onDone={onIngested} />
             <AlertIngestion incidentId={incidentId} onDone={onIngested} />
         </div>
@@ -13,7 +16,7 @@ export default function IngestionPanel({ incidentId, onIngested }) {
 
 function LogIngestion({ incidentId, onDone }) {
     const [text, setText] = useState('');
-    const [status, setStatus] = useState(null); // { ok: boolean, message: string }
+    const [status, setStatus] = useState(null);
     const [loading, setLoading] = useState(false);
     const fileRef = useRef(null);
 
@@ -51,33 +54,40 @@ function LogIngestion({ incidentId, onDone }) {
     };
 
     return (
-        <section className="card" aria-labelledby="ingest-logs-heading">
-            <div className="card-header">
-                <h2 id="ingest-logs-heading" style={{ fontSize: '1rem' }}>Logs</h2>
+        <section className="panel" aria-labelledby="ingest-logs-heading">
+            <div className="panel-header">
+                <h2 id="ingest-logs-heading" style={{ fontSize: '0.96rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <IconLog />
+                    <span>Application logs</span>
+                </h2>
+                <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
+                    JSON / ISO / Syslog / Nginx / Multiline stack traces
+                </span>
             </div>
-            <div className="card-body">
+            <div className="panel-body">
                 <div className="form-group">
-                    <label htmlFor="log-text-input">Raw log lines (supports multiline stack traces)</label>
+                    <label htmlFor="log-text-input">Paste raw log lines</label>
                     <textarea
                         id="log-text-input"
                         className="textarea mono-input"
-                        placeholder="2026-01-15T10:30:45Z ERROR [service] Connection timed out"
+                        placeholder="2026-01-15T10:30:45Z ERROR [auth-service] Connection to database timed out after 3000ms"
                         value={text}
                         onChange={(e) => setText(e.target.value)}
-                        style={{ minHeight: 150 }}
+                        style={{ minHeight: 140 }}
                     />
                 </div>
-                <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={submitText}
-                    disabled={loading || !text.trim()}
-                >
-                    {loading ? 'Ingesting...' : 'Ingest logs'}
-                </button>
-
-                <div style={{ margin: '14px 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    Or upload a file (.log, .txt, .json):
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 14 }}>
+                    <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={submitText}
+                        disabled={loading || !text.trim()}
+                    >
+                        {loading ? 'Ingesting...' : 'Ingest logs'}
+                    </button>
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                        Duplicate lines are skipped automatically by SHA-256 hash.
+                    </span>
                 </div>
 
                 <input
@@ -94,7 +104,8 @@ function LogIngestion({ incidentId, onDone }) {
                     disabled={loading}
                     onClick={() => fileRef.current?.click()}
                 >
-                    Choose log file to upload
+                    <IconUpload />
+                    <span>Upload log file (.log, .txt, .json)</span>
                 </button>
 
                 {status && (
@@ -138,25 +149,29 @@ function CommitIngestion({ incidentId, onDone }) {
         author: 'email@example.com',
         message: 'Commit message summary',
         timestamp: '2026-01-15T10:25:00Z',
-        files_changed: ['path/to/file.yaml'],
+        files_changed: ['config/database.yaml'],
         diff_summary: 'Short diff summary',
     }], null, 2);
 
     return (
-        <section className="card" aria-labelledby="ingest-commits-heading">
-            <div className="card-header">
-                <h2 id="ingest-commits-heading" style={{ fontSize: '1rem' }}>Git commits</h2>
+        <section className="panel" aria-labelledby="ingest-commits-heading">
+            <div className="panel-header">
+                <h2 id="ingest-commits-heading" style={{ fontSize: '0.96rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <IconCommit />
+                    <span>Git commits</span>
+                </h2>
+                <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>JSON</span>
             </div>
-            <div className="card-body">
+            <div className="panel-body">
                 <div className="form-group">
-                    <label htmlFor="commit-json-input">JSON array of commits</label>
+                    <label htmlFor="commit-json-input">Array of commit objects</label>
                     <textarea
                         id="commit-json-input"
                         className="textarea mono-input"
                         placeholder={sample}
                         value={jsonText}
                         onChange={(e) => setJsonText(e.target.value)}
-                        style={{ minHeight: 220 }}
+                        style={{ minHeight: 196 }}
                     />
                 </div>
                 <button
@@ -214,20 +229,24 @@ function AlertIngestion({ incidentId, onDone }) {
     }], null, 2);
 
     return (
-        <section className="card" aria-labelledby="ingest-alerts-heading">
-            <div className="card-header">
-                <h2 id="ingest-alerts-heading" style={{ fontSize: '1rem' }}>Monitoring alerts</h2>
+        <section className="panel" aria-labelledby="ingest-alerts-heading">
+            <div className="panel-header">
+                <h2 id="ingest-alerts-heading" style={{ fontSize: '0.96rem', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <IconAlert />
+                    <span>Monitoring alerts</span>
+                </h2>
+                <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>JSON</span>
             </div>
-            <div className="card-body">
+            <div className="panel-body">
                 <div className="form-group">
-                    <label htmlFor="alert-json-input">JSON array of alerts</label>
+                    <label htmlFor="alert-json-input">Array of alert objects</label>
                     <textarea
                         id="alert-json-input"
                         className="textarea mono-input"
                         placeholder={sample}
                         value={jsonText}
                         onChange={(e) => setJsonText(e.target.value)}
-                        style={{ minHeight: 220 }}
+                        style={{ minHeight: 196 }}
                     />
                 </div>
                 <button

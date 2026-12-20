@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
+import { IconCopy, IconCpu, IconExternal, IconLink } from './Icons';
 
 const CONNECTOR_PROVIDERS = [
     {
@@ -29,7 +30,7 @@ const CONNECTOR_PROVIDERS = [
     {
         id: 'slack',
         name: 'Slack Webhook',
-        description: 'Posts P1/alert notifications and completed root cause summaries to a channel.',
+        description: 'Posts P1 alert notifications and completed root cause summaries to a channel.',
         docsLink: 'https://api.slack.com/messaging/webhooks',
         envVars: ['SLACK_WEBHOOK_URL'],
         testable: false,
@@ -103,12 +104,12 @@ export default function IntegrationsPage() {
             <div className="page-header">
                 <div>
                     <h1>Integrations</h1>
-                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginTop: 4, maxWidth: 640 }}>
-                        Configure the inference provider, log backends, repository access, and webhook receivers. All secrets remain server-side in environment variables.
+                    <p className="page-subtitle">
+                        Configure inference providers, log backends, repository connectors, and inbound webhooks. Secrets stay server-side in environment variables.
                     </p>
                 </div>
-                <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                    Lookback window: {integrations?.lookback_window_minutes ?? 30} min
+                <span className="chip tabular">
+                    Lookback: {integrations?.lookback_window_minutes ?? 30} min
                 </span>
             </div>
 
@@ -118,57 +119,67 @@ export default function IntegrationsPage() {
             >
                 <span>
                     {integrations?.log_connector_active
-                        ? 'Log connector active. AlertManager incidents pull logs automatically.'
+                        ? 'External log connector active. Incoming AlertManager incidents pull logs automatically.'
                         : 'No external log backend configured. Set ELASTICSEARCH_URL or LOKI_URL to pull production logs automatically.'}
                 </span>
             </div>
 
-            {/* Primary inference engine panel (distinct hierarchy per R-14) */}
-            <section className="card integrations-primary" aria-labelledby="llm-heading">
-                <div className="card-header">
-                    <div>
-                        <h2 id="llm-heading">LLM Inference Provider (OpenRouter / OpenAI / DeepSeek)</h2>
-                        <div style={{ marginTop: 6 }}>
-                            <StatusIndicator configured={Boolean(llm.configured)} />
+            {/* Featured primary LLM engine panel */}
+            <section className="panel" style={{ marginBottom: 24, borderColor: llm.configured ? 'var(--sev-ok-border)' : 'var(--border)' }} aria-labelledby="llm-heading">
+                <div className="panel-header">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span className="timeline-node node-commit" style={{ marginTop: 0, width: 34, height: 34 }}>
+                            <IconCpu width={16} height={16} />
+                        </span>
+                        <div>
+                            <h2 id="llm-heading">LLM Inference Provider</h2>
+                            <div style={{ marginTop: 2 }}>
+                                <StatusIndicator configured={Boolean(llm.configured)} />
+                            </div>
                         </div>
                     </div>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         <button
                             type="button"
-                            className="btn btn-primary"
+                            className="btn btn-primary btn-sm"
                             disabled={testing.llm}
                             onClick={() => handleTest('llm')}
                         >
-                            {testing.llm ? 'Testing connection...' : 'Test LLM connection'}
+                            {testing.llm ? 'Testing...' : 'Test LLM connection'}
                         </button>
                         <a
                             href="https://openrouter.ai/docs/quickstart"
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="btn btn-secondary"
+                            className="btn btn-secondary btn-sm"
                         >
-                            OpenRouter docs
+                            <span>OpenRouter docs</span>
+                            <IconExternal width={13} height={13} />
                         </a>
                     </div>
                 </div>
-                <div className="card-body">
+                <div className="panel-body">
                     <div
                         className="mono"
-                        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, fontSize: '0.82rem', color: 'var(--text-secondary)' }}
+                        style={{ display: 'grid', gap: 10, fontSize: '0.82rem', color: 'var(--text-primary)' }}
                     >
-                        <div><span style={{ color: 'var(--text-muted)' }}>Provider:</span> {llm.provider || 'Not set'}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>Primary model:</span> {llm.model || 'Not set'}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>Fast model:</span> {llm.fast_model || 'Same as primary'}</div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>Endpoint:</span> {llm.base_url || 'Not set'}</div>
-                        <div>
-                            <span style={{ color: 'var(--text-muted)' }}>Fallback chain:</span>{' '}
-                            {llm.fallback_models?.length ? llm.fallback_models.join(', ') : 'None configured'}
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+                            <DetailItem label="Provider" value={llm.provider || 'Not set'} />
+                            <DetailItem label="Primary model" value={llm.model || 'Not set'} />
+                            <DetailItem label="Fast model" value={llm.fast_model || 'Same as primary'} />
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+                            <DetailItem label="Endpoint" value={llm.base_url || 'Not set'} />
+                            <DetailItem
+                                label="Fallback chain"
+                                value={llm.fallback_models?.length ? llm.fallback_models.join(', ') : 'None configured'}
+                            />
                         </div>
                     </div>
 
                     {!llm.configured && (
-                        <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 12 }}>
-                            Set <code style={{ color: 'var(--text-primary)' }}>OPENROUTER_API_KEY</code> (with optional <code style={{ color: 'var(--text-primary)' }}>OPENROUTER_MODEL</code> and <code style={{ color: 'var(--text-primary)' }}>OPENROUTER_FALLBACK_MODELS</code>) or <code style={{ color: 'var(--text-primary)' }}>LLM_API_KEY</code> in the backend environment. Without a key, analysis uses deterministic rules only.
+                        <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginTop: 14 }}>
+                            Set <code style={{ color: 'var(--text-primary)' }}>OPENROUTER_API_KEY</code> (with optional <code style={{ color: 'var(--text-primary)' }}>OPENROUTER_MODEL</code> and <code style={{ color: 'var(--text-primary)' }}>OPENROUTER_FALLBACK_MODELS</code>) or <code style={{ color: 'var(--text-primary)' }}>LLM_API_KEY</code> in the backend environment. Without a key, analysis runs in deterministic rule-based mode.
                         </p>
                     )}
 
@@ -186,9 +197,9 @@ export default function IntegrationsPage() {
                 </div>
             </section>
 
-            {/* Connectors list (dense horizontal rows rather than identical cards) */}
+            {/* Connectors table */}
             <h2 style={{ marginBottom: 12 }}>Data connectors and notifications</h2>
-            <div className="integrations-rows" style={{ marginBottom: 28 }}>
+            <div className="connector-table" style={{ marginBottom: 28 }}>
                 {CONNECTOR_PROVIDERS.map((provider) => {
                     const details = integrations?.[provider.id] || {};
                     const configured = Boolean(details.configured);
@@ -204,15 +215,15 @@ export default function IntegrationsPage() {
                                 <StatusIndicator configured={configured} />
                             </div>
 
-                            <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                            <div style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
                                 <p style={{ marginBottom: 6 }}>{provider.description}</p>
-                                <div className="mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                                <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
                                     {configured ? (
                                         <>
                                             {provider.id === 'elasticsearch' && `URL: ${details.url || 'Not set'} | Index: ${details.index || 'logs-*'}`}
                                             {provider.id === 'loki' && `URL: ${details.url || 'Not set'}`}
                                             {provider.id === 'github' && `Repos: ${details.repos?.join(', ') || 'None'}`}
-                                            {provider.id === 'slack' && 'Webhook configured on server'}
+                                            {provider.id === 'slack' && 'Webhook URL configured on server'}
                                         </>
                                     ) : (
                                         `Env vars: ${provider.envVars.join(', ')}`
@@ -229,7 +240,7 @@ export default function IntegrationsPage() {
                                                 ? `Connected${result.github_user ? ` as ${result.github_user}` : ''}.`
                                                 : `Failed: ${result.message || `HTTP ${result.http_status}`}`}
                                             {result.repo_checks && Object.keys(result.repo_checks).length > 0 && (
-                                                <div className="mono" style={{ marginTop: 4, fontSize: '0.75rem' }}>
+                                                <div className="mono" style={{ marginTop: 4, fontSize: '0.74rem' }}>
                                                     {Object.entries(result.repo_checks).map(([repo, st]) => `${repo}: ${st}`).join(' | ')}
                                                 </div>
                                             )}
@@ -253,9 +264,10 @@ export default function IntegrationsPage() {
                                     href={provider.docsLink}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="btn btn-secondary btn-sm"
+                                    className="btn btn-ghost btn-sm"
                                 >
-                                    Docs
+                                    <span>Docs</span>
+                                    <IconExternal width={13} height={13} />
                                 </a>
                             </div>
                         </div>
@@ -263,9 +275,9 @@ export default function IntegrationsPage() {
                 })}
             </div>
 
-            {/* Inbound webhooks */}
+            {/* Inbound webhook endpoints */}
             <h2 style={{ marginBottom: 12 }}>Inbound webhook endpoints</h2>
-            <div className="card">
+            <div className="panel">
                 <WebhookRow
                     name="GitHub push events"
                     path="/api/v1/webhooks/github"
@@ -281,10 +293,19 @@ export default function IntegrationsPage() {
     );
 }
 
+function DetailItem({ label, value }) {
+    return (
+        <div style={{ padding: '10px 12px', background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)' }}>
+            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: 3 }}>{label}</div>
+            <div style={{ wordBreak: 'break-word' }}>{value}</div>
+        </div>
+    );
+}
+
 function StatusIndicator({ configured }) {
     return (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', color: configured ? 'var(--sev-ok)' : 'var(--text-muted)' }}>
-            <span className={`status-dot ${configured ? 'status-dot-ok' : 'status-dot-off'}`} aria-hidden="true" />
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: configured ? 'var(--sev-ok)' : 'var(--text-muted)' }}>
+            <span className={`dot ${configured ? 'dot-ok' : 'dot-muted'}`} aria-hidden="true" />
             {configured ? 'Configured' : 'Not configured'}
         </span>
     );
@@ -304,13 +325,18 @@ function WebhookRow({ name, path, signatureHeader }) {
     return (
         <div className="webhook-row">
             <div style={{ flex: '1 1 260px' }}>
-                <div style={{ fontWeight: 500, fontSize: '0.9rem', marginBottom: 4 }}>{name}</div>
-                <code style={{ fontSize: '0.78rem', color: 'var(--accent-text)', wordBreak: 'break-all' }}>
-                    {fullUrl}
-                </code>
+                <div style={{ fontWeight: 600, fontSize: '0.9rem', marginBottom: 4, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <IconLink width={14} height={14} />
+                    <span>{name}</span>
+                </div>
+                <div>
+                    <code style={{ fontSize: '0.78rem', color: 'var(--accent-text)', wordBreak: 'break-all' }}>
+                        {fullUrl}
+                    </code>
+                </div>
             </div>
-            <div className="mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                Header: {signatureHeader}
+            <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                {signatureHeader}
             </div>
             <button
                 type="button"
@@ -318,7 +344,8 @@ function WebhookRow({ name, path, signatureHeader }) {
                 onClick={handleCopy}
                 aria-label={`Copy webhook URL for ${name}`}
             >
-                {copied ? 'Copied' : 'Copy URL'}
+                <IconCopy width={14} height={14} />
+                <span>{copied ? 'Copied' : 'Copy URL'}</span>
             </button>
         </div>
     );
