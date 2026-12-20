@@ -56,9 +56,15 @@ class CorrelationEngine:
     # Scoring weights
     DEPLOYMENT_PROXIMITY_SCORE = 30
     SERVICE_MATCH_SCORE = 25
+    CONFIG_CHANGE_SCORE = 20
     ALERT_PRECEDENCE_SCORE = 20
     LOG_BURST_SCORE = 15
     ERROR_ESCALATION_SCORE = 10
+
+    CONFIG_FILE_PATTERNS = (
+        ".yml", ".yaml", ".json", ".toml", ".env", ".ini", ".conf",
+        "dockerfile", "nginx", "config/",
+    )
 
     async def correlate(
         self,
@@ -77,11 +83,14 @@ class CorrelationEngine:
         log_clusters = self._extract_clusters(timeline)
 
         # ── Rule 1: Deployment Proximity ─────────────────────────────────
-        error_times = [e.timestamp for e in error_entries if e.timestamp]
+        error_times = [self._ensure_aware(e.timestamp) for e in error_entries if e.timestamp]
         if error_times:
             first_error = min(error_times)
             for commit in commits:
-                delta = abs((first_error - commit.timestamp).total_seconds())
+                commit_ts = self._ensure_aware(commit.timestamp)
+                if not commit_ts:
+                    continue
+                delta = abs((first_error - commit_ts).total_seconds())
                 if delta <= 600:  # Within ±10 minutes
                     cand = self._get_or_create_candidate(
                         candidates, commit.id, "commit",
@@ -96,8 +105,11 @@ class CorrelationEngine:
                         commit.id,
                     )
 
-        # ── Rule 2: Service Match (commit files ↔ error source) ─────────
+        # ── Rule 2: Service Match & Config Change Detection ──────────────
         error_sources = {e.source for e in error_entries if e.source}
+        alert_sources = {a.source for a in alerts if a.source}
+        all_sources = error_sources | alert_sources
+
         for commit in commits:
             if commit.files_changed:
                 try:
@@ -105,15 +117,27 @@ class CorrelationEngine:
                 except (json.JSONDecodeError, TypeError):
                     files = []
 
-                for source in error_sources:
+                for source in all_sources:
                     if any(source.lower() in f.lower() for f in files):
                         cand = self._get_or_create_candidate(
                             candidates, commit.id, "commit",
                             f"Commit {commit.sha[:8]}: {commit.message[:100]}",
-                            f"Changed files matching error source: {source}"
+                            f"Changed files matching error/alert source: {source}"
                         )
                         cand.add_signal("service_match", self.SERVICE_MATCH_SCORE, commit.id)
                         break
+
+                config_files = [
+                    f for f in files
+                    if any(pat in f.lower() for pat in self.CONFIG_FILE_PATTERNS)
+                ]
+                if config_files:
+                    cand = self._get_or_create_candidate(
+                        candidates, commit.id, "commit",
+                        f"Commit {commit.sha[:8]}: {commit.message[:100]}",
+                        f"Modified config files: {', '.join(config_files[:3])}"
+                    )
+                    cand.add_signal("config_change_detected", self.CONFIG_CHANGE_SCORE, commit.id)
 
         # ── Rule 3: Alert Precedence ─────────────────────────────────────
         error_clusters = [c for c in log_clusters if c.get("severity") in ("ERROR", "FATAL", "CRITICAL")]

@@ -83,7 +83,13 @@ class IncidentSummarizer:
             f"Services: {', '.join(postmortem.get('affected_services', []))}."
         )
 
-        embedding = self.embedding_svc.embed_single(summary_text)
+        severity_val = (
+            incident.severity.value
+            if hasattr(incident.severity, "value")
+            else str(incident.severity)
+        )
+
+        embedding = await self.embedding_svc.embed_single_async(summary_text)
         if embedding:
             await self.vector_store.add_documents(
                 collection="past_incidents",
@@ -93,7 +99,7 @@ class IncidentSummarizer:
                 metadatas=[{
                     "incident_id": incident_id,
                     "type": "past_incident",
-                    "severity": incident.severity.value,
+                    "severity": severity_val,
                     "title": incident.title,
                     "tags": json.dumps(postmortem.get("tags", [])),
                     "resolved_at": (incident.resolved_at or datetime.now(timezone.utc)).isoformat(),
@@ -112,18 +118,25 @@ class IncidentSummarizer:
         self, incident: Incident, context: str
     ) -> dict:
         """Generate postmortem via LLM or fallback to template."""
+        severity_val = (
+            incident.severity.value
+            if hasattr(incident.severity, "value")
+            else str(incident.severity)
+        )
 
         user_prompt = (
             f"Incident Title: {incident.title}\n"
-            f"Severity: {incident.severity.value}\n"
+            f"Severity: {severity_val}\n"
             f"Description: {incident.description}\n"
             f"Fix Applied: {incident.fix_applied or 'Not specified'}\n\n"
             f"Context:\n{context}"
         )
 
         result = await self.llm.complete_json(
-            system_prompt=POSTMORTEM_PROMPT,
-            user_prompt=user_prompt,
+            messages=[
+                {"role": "system", "content": POSTMORTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
         )
 
         if result:
@@ -131,7 +144,7 @@ class IncidentSummarizer:
 
         # Fallback: template-based postmortem
         return {
-            "summary": f"Incident '{incident.title}' ({incident.severity.value})",
+            "summary": f"Incident '{incident.title}' ({severity_val})",
             "root_cause": incident.fix_applied or "See hypotheses for details",
             "affected_services": json.loads(incident.affected_services)
             if incident.affected_services

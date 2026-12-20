@@ -40,7 +40,7 @@ class RAGService:
         Retrieve relevant context from all collections.
         Returns dict of collection_name → list of relevant documents.
         """
-        query_embedding = self.embedding_service.embed_single(incident_summary)
+        query_embedding = await self.embedding_service.embed_single_async(incident_summary)
         if not query_embedding:
             return {}
 

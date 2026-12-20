@@ -3,16 +3,33 @@
  */
 
 const BASE = '/api/v1';
+const API_KEY_STORAGE = 'irca_api_key';
 
-/** Read API key from env or global config (empty = no auth / dev mode) */
-const API_KEY = (typeof window !== 'undefined' && window.IRCA_API_KEY) || '';
+export function getApiKey() {
+    if (typeof window === 'undefined') return '';
+    return window.localStorage.getItem(API_KEY_STORAGE) || window.IRCA_API_KEY || '';
+}
+
+export function setApiKey(key) {
+    if (typeof window === 'undefined') return;
+    if (key) {
+        window.localStorage.setItem(API_KEY_STORAGE, key.trim());
+    } else {
+        window.localStorage.removeItem(API_KEY_STORAGE);
+    }
+}
+
+function authHeaders() {
+    const key = getApiKey();
+    return key ? { 'X-API-Key': key } : {};
+}
 
 async function request(method, path, body = null) {
     const opts = {
         method,
         headers: {
             'Content-Type': 'application/json',
-            ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
+            ...authHeaders(),
         },
     };
     if (body) opts.body = JSON.stringify(body);
@@ -50,9 +67,15 @@ export const api = {
         formData.append('file', file);
         const res = await fetch(`${BASE}/incidents/${id}/logs/upload`, {
             method: 'POST',
+            headers: {
+                ...authHeaders(),
+            },
             body: formData,
         });
-        if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || err.error || `Upload failed: ${res.status}`);
+        }
         return res.json();
     },
 
@@ -73,11 +96,11 @@ export const api = {
         request('GET', `/incidents/${id}/timeline`),
 
     getTaskStatus: (taskId) =>
-        fetch(`${BASE}/tasks/${taskId}`).then((r) => r.json()),
+        request('GET', `/tasks/${taskId}`),
 
     /* ── Memory Loop ───────────────────── */
-    resolveAndLearn: (id) =>
-        request('POST', `/incidents/${id}/resolve-and-learn`),
+    resolveAndLearn: (id, data = null) =>
+        request('POST', `/incidents/${id}/resolve-and-learn`, data),
 
     /* ── Integrations ─────────────────── */
     getIntegrations: () =>

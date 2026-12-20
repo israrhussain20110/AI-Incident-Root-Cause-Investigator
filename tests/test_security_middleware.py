@@ -115,3 +115,34 @@ def test_hmac_signature_generation():
 
     assert expected.startswith("sha256=")
     assert len(expected) == 71  # "sha256=" (7) + 64 hex chars
+
+
+@pytest.mark.asyncio
+async def test_api_key_auth_and_webhook_exemption(client, monkeypatch):
+    """When API_KEY and WEBHOOK_SECRET are set, API endpoints require key while webhooks use HMAC."""
+    from config import settings
+
+    monkeypatch.setattr(settings, "api_key", "secret-api-key")
+    monkeypatch.setattr(settings, "webhook_secret", "secret-webhook-hmac")
+
+    # Missing X-API-Key should 401 (and handle client=None cleanly in ASGI test)
+    resp = await client.get("/api/v1/incidents")
+    assert resp.status_code == 401
+
+    # Valid X-API-Key should 200
+    resp = await client.get("/api/v1/incidents", headers={"X-API-Key": "secret-api-key"})
+    assert resp.status_code == 200
+
+    # Webhook without X-API-Key should reach HMAC check (403 missing signature, not 401)
+    resp = await client.post("/api/v1/webhooks/github", json={"commits": []})
+    assert resp.status_code == 403
+
+    # Webhook with valid HMAC should succeed
+    body = json.dumps({"commits": []}).encode()
+    sig = "sha256=" + hmac.new(b"secret-webhook-hmac", body, hashlib.sha256).hexdigest()
+    resp = await client.post(
+        "/api/v1/webhooks/github",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Hub-Signature-256": sig},
+    )
+    assert resp.status_code == 201

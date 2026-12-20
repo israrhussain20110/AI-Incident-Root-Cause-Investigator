@@ -3,6 +3,14 @@ import { api } from '../api';
 
 const PROVIDERS = [
     {
+        id: 'llm',
+        name: 'LLM Provider (OpenRouter / OpenAI)',
+        icon: '🤖',
+        description: 'Powers the ReAct root-cause agent and postmortem summarizer via OpenRouter, OpenAI, or DeepSeek.',
+        docsLink: 'https://openrouter.ai/docs/quickstart',
+        envVars: ['OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'LLM_API_KEY', 'LLM_BASE_URL'],
+    },
+    {
         id: 'elasticsearch',
         name: 'Elasticsearch',
         icon: '🔍',
@@ -156,6 +164,13 @@ export default function IntegrationsPage() {
                                         fontSize: '0.8rem', fontFamily: "'SF Mono', monospace",
                                         color: 'var(--text-muted)',
                                     }}>
+                                        {provider.id === 'llm' && (
+                                            <>
+                                                <div>Provider: {details.provider || '—'}</div>
+                                                <div>Model: {details.model || '—'}</div>
+                                                <div>Endpoint: {details.base_url || '—'}</div>
+                                            </>
+                                        )}
                                         {provider.id === 'elasticsearch' && (
                                             <>
                                                 <div>URL: {details.url || '—'}</div>
@@ -198,7 +213,7 @@ export default function IntegrationsPage() {
                                         color: result.status === 'ok' ? 'var(--success)' : 'var(--error)',
                                     }}>
                                         {result.status === 'ok'
-                                            ? `✓ Connected${result.github_user ? ` as ${result.github_user}` : ''}`
+                                            ? `✓ Connected${result.github_user ? ` as ${result.github_user}` : result.model ? ` (${result.provider}: ${result.model})` : ''}`
                                             : `✗ ${result.message || 'Connection failed'}`}
                                     </div>
                                 )}

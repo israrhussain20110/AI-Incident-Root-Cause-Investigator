@@ -1,6 +1,7 @@
 """
 Security middleware and dependencies for the IRCA backend.
-Provides: API key authentication, rate limiting, secure headers, webhook HMAC verification.
+Provides: API key authentication, rate limiting, secure headers, body size limiting,
+and webhook HMAC verification.
 """
 
 from __future__ import annotations
@@ -9,18 +10,16 @@ import hashlib
 import hmac
 import time
 from collections import defaultdict
-from typing import Optional
 
 import structlog
-from fastapi import Depends, HTTPException, Request, Response
-from fastapi.security import APIKeyHeader
+from fastapi import HTTPException, Request, Response, WebSocket
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from config import settings
 
 logger = structlog.get_logger()
 
-# ── Public paths (no auth required) ──────────────────────────────────────
+# ── Public paths (no API key required) ───────────────────────────────────
 
 PUBLIC_PATHS: set[str] = {
     "/health",
@@ -31,6 +30,11 @@ PUBLIC_PATHS: set[str] = {
     "/",
 }
 
+WEBHOOK_PATHS: set[str] = {
+    "/api/v1/webhooks/github",
+    "/api/v1/webhooks/alertmanager",
+}
+
 
 # ── API Key Authentication Middleware ────────────────────────────────────
 
@@ -38,6 +42,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
     """
     Validates X-API-Key header on every non-public request.
     If settings.api_key is None, auth is disabled (local dev mode).
+    Webhook endpoints authenticate via HMAC signature when WEBHOOK_SECRET is set.
     """
 
     async def dispatch(self, request: Request, call_next) -> Response:
@@ -45,15 +50,19 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         if not settings.api_key:
             return await call_next(request)
 
-        # Skip public paths and WebSocket upgrades
+        # Skip public paths and WebSocket upgrades (WebSockets verified in handler)
         path = request.url.path
         if path in PUBLIC_PATHS or request.scope.get("type") == "websocket":
             return await call_next(request)
 
-        # Check header
+        # Allow HMAC-authenticated webhooks through without X-API-Key
+        if path in WEBHOOK_PATHS and settings.webhook_secret:
+            return await call_next(request)
+
+        client_ip = request.client.host if request.client else "unknown"
         api_key = request.headers.get("X-API-Key")
         if not api_key:
-            logger.warning("auth_missing_key", path=path, ip=request.client.host)
+            logger.warning("auth_missing_key", path=path, ip=client_ip)
             return Response(
                 content='{"detail":"Missing X-API-Key header"}',
                 status_code=401,
@@ -61,7 +70,7 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
             )
 
         if not hmac.compare_digest(api_key, settings.api_key):
-            logger.warning("auth_invalid_key", path=path, ip=request.client.host)
+            logger.warning("auth_invalid_key", path=path, ip=client_ip)
             return Response(
                 content='{"detail":"Invalid API key"}',
                 status_code=403,
@@ -71,11 +80,32 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+async def verify_websocket_api_key(websocket: WebSocket) -> bool:
+    """
+    Validate API key for WebSocket connections (via header or ?api_key= query param)
+    when API_KEY authentication is enabled.
+    """
+    if not settings.api_key:
+        return True
+
+    candidate = (
+        websocket.headers.get("X-API-Key")
+        or websocket.query_params.get("api_key")
+        or ""
+    )
+    if candidate and hmac.compare_digest(candidate, settings.api_key):
+        return True
+
+    logger.warning("ws_auth_rejected", path=websocket.url.path)
+    await websocket.close(code=1008, reason="Unauthorized")
+    return False
+
+
 # ── Rate Limiting Middleware ─────────────────────────────────────────────
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """
-    Sliding-window rate limiter per client IP.
+    Sliding-window rate limiter per client IP with periodic stale-bucket pruning.
     Configurable via settings.rate_limit_per_minute.
     """
 
@@ -84,6 +114,18 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.max_requests = max_requests
         self.window = window_seconds
         self._requests: dict[str, list[float]] = defaultdict(list)
+        self._last_prune: float = time.time()
+
+    def _prune_stale_ips(self, cutoff: float, now: float) -> None:
+        if now - self._last_prune < self.window:
+            return
+        stale = [
+            ip for ip, timestamps in self._requests.items()
+            if not timestamps or timestamps[-1] <= cutoff
+        ]
+        for ip in stale:
+            del self._requests[ip]
+        self._last_prune = now
 
     async def dispatch(self, request: Request, call_next) -> Response:
         # Skip health checks
@@ -94,7 +136,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         now = time.time()
         cutoff = now - self.window
 
-        # Clean old entries
+        self._prune_stale_ips(cutoff, now)
+
+        # Clean old entries for this IP
         self._requests[client_ip] = [
             ts for ts in self._requests[client_ip] if ts > cutoff
         ]
@@ -150,16 +194,32 @@ MAX_BODY_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 class BodySizeLimitMiddleware(BaseHTTPMiddleware):
-    """Reject request bodies larger than MAX_BODY_SIZE."""
+    """Reject request bodies larger than MAX_BODY_SIZE (handles Content-Length & chunked)."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > MAX_BODY_SIZE:
-            return Response(
-                content='{"detail":"Request body too large (max 10MB)"}',
-                status_code=413,
-                media_type="application/json",
-            )
+        if content_length:
+            try:
+                if int(content_length) > MAX_BODY_SIZE:
+                    return Response(
+                        content='{"detail":"Request body too large (max 10MB)"}',
+                        status_code=413,
+                        media_type="application/json",
+                    )
+            except ValueError:
+                return Response(
+                    content='{"detail":"Invalid Content-Length header"}',
+                    status_code=400,
+                    media_type="application/json",
+                )
+        elif request.method in ("POST", "PUT", "PATCH"):
+            body = await request.body()
+            if len(body) > MAX_BODY_SIZE:
+                return Response(
+                    content='{"detail":"Request body too large (max 10MB)"}',
+                    status_code=413,
+                    media_type="application/json",
+                )
         return await call_next(request)
 
 
@@ -187,14 +247,18 @@ async def verify_webhook_signature(request: Request) -> bytes:
         logger.warning("webhook_missing_signature", path=request.url.path)
         raise HTTPException(403, "Missing webhook signature header")
 
-    # GitHub format: "sha256=<hex>"
-    expected_sig = "sha256=" + hmac.new(
+    digest = hmac.new(
         settings.webhook_secret.encode(),
         body,
         hashlib.sha256,
     ).hexdigest()
+    expected_prefixed = f"sha256={digest}"
 
-    if not hmac.compare_digest(expected_sig, signature_header):
+    candidate = signature_header.strip()
+    is_valid = hmac.compare_digest(expected_prefixed, candidate) or (
+        not candidate.startswith("sha256=") and hmac.compare_digest(digest, candidate)
+    )
+    if not is_valid:
         logger.warning("webhook_invalid_signature", path=request.url.path)
         raise HTTPException(403, "Invalid webhook signature")
 

@@ -5,6 +5,7 @@ Used to auto-enrich incidents with deployment context.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -84,16 +85,23 @@ class GitHubConnector:
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
                 resp = await client.get(url, params=params, headers=headers)
                 resp.raise_for_status()
-                commits_data = resp.json()
+                commits_data = resp.json()[:max_results]
+
+                sem = asyncio.Semaphore(5)
+
+                async def _files_for(sha: str) -> list[str]:
+                    async with sem:
+                        return await self._fetch_commit_files(client, repo, sha, headers)
+
+                files_per_commit = await asyncio.gather(
+                    *[_files_for(c.get("sha", "")) for c in commits_data]
+                )
 
             results: list[dict] = []
-            for c in commits_data[:max_results]:
+            for c, files_changed in zip(commits_data, files_per_commit):
                 sha = c.get("sha", "")
                 commit_info = c.get("commit", {})
                 author = commit_info.get("author", {})
-
-                # Fetch file list for this commit
-                files_changed = await self._fetch_commit_files(repo, sha, headers)
 
                 results.append({
                     "sha": sha,
@@ -124,15 +132,16 @@ class GitHubConnector:
             return []
 
     async def _fetch_commit_files(
-        self, repo: str, sha: str, headers: dict
+        self, client: httpx.AsyncClient, repo: str, sha: str, headers: dict
     ) -> list[str]:
-        """Fetch the list of files changed in a specific commit."""
+        """Fetch the list of files changed in a specific commit using shared client."""
+        if not sha:
+            return []
         url = f"{_GITHUB_API}/repos/{repo}/commits/{sha}"
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                resp = await client.get(url, headers=headers)
-                resp.raise_for_status()
-                data = resp.json()
+            resp = await client.get(url, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
             return [f.get("filename", "") for f in data.get("files", [])]
         except Exception:
             return []

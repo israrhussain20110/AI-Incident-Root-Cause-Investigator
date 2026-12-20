@@ -110,3 +110,20 @@ async def test_correlate_empty_incident(db):
     candidates = await engine.correlate(db, incident.id, [])
 
     assert candidates == [], "Empty timeline should produce no candidates"
+
+
+@pytest.mark.asyncio
+async def test_correlate_detects_config_change_and_naive_datetimes(db, sample_incident):
+    """Config file changes should score and naive SQLite timestamps must not raise TypeError."""
+    from services.correlation_engine import CorrelationEngine
+    from services.timeline_builder import TimelineBuilder
+
+    incident_id = sample_incident["incident_id"]
+    timeline = await TimelineBuilder().build_timeline(db, incident_id)
+
+    engine = CorrelationEngine()
+    candidates = await engine.correlate(db, incident_id, timeline)
+
+    commit_candidates = [c for c in candidates if c.source_type == "commit"]
+    assert commit_candidates, "Sample incident should yield a commit candidate"
+    assert "config_change_detected" in commit_candidates[0].score_breakdown

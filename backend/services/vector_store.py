@@ -5,6 +5,7 @@ Designed for easy swap to Qdrant, pgvector, or Weaviate.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
@@ -80,7 +81,8 @@ class ChromaVectorStore(VectorStoreInterface):
         metadatas: list[dict[str, Any]],
     ) -> None:
         coll = self._get_collection(collection)
-        coll.upsert(
+        await asyncio.to_thread(
+            coll.upsert,
             ids=ids,
             documents=documents,
             embeddings=embeddings,
@@ -104,7 +106,7 @@ class ChromaVectorStore(VectorStoreInterface):
             kwargs["where"] = where
 
         try:
-            results = coll.query(**kwargs)
+            results = await asyncio.to_thread(coll.query, **kwargs)
         except Exception as e:
             logger.warning("chroma_query_failed", collection=collection, error=str(e))
             return []

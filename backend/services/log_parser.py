@@ -64,26 +64,43 @@ LEVEL_PRIORITY = {
 
 
 def _parse_timestamp(ts_str: str) -> Optional[datetime]:
-    """Best-effort timestamp parsing."""
+    """Best-effort timestamp parsing returning timezone-aware UTC datetimes."""
+    if not ts_str or not isinstance(ts_str, str):
+        return None
+    cleaned = ts_str.strip()
+    if not cleaned:
+        return None
+
+    # Try ISO 8601 directly first (handles arbitrary fractional seconds and offsets)
+    try:
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        pass
+
     formats = [
-        "%Y-%m-%dT%H:%M:%S.%fZ",
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%dT%H:%M:%S.%f%z",
-        "%Y-%m-%dT%H:%M:%S%z",
         "%Y-%m-%d %H:%M:%S.%f",
         "%Y-%m-%d %H:%M:%S",
         "%d/%b/%Y:%H:%M:%S %z",
     ]
     for fmt in formats:
         try:
-            return datetime.strptime(ts_str.strip(), fmt).replace(
-                tzinfo=timezone.utc
-            ) if "z" not in fmt.lower() and "%z" not in fmt else datetime.strptime(
-                ts_str.strip(), fmt
-            )
+            dt = datetime.strptime(cleaned, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
         except ValueError:
             continue
-    return None
+
+    # Syslog timestamp without year: "Mar  4 12:05:23"
+    try:
+        normalized_syslog = re.sub(r"\s+", " ", cleaned)
+        dt = datetime.strptime(normalized_syslog, "%b %d %H:%M:%S")
+        return dt.replace(year=datetime.now(timezone.utc).year, tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 class LogParser:

@@ -101,11 +101,40 @@ async def test_delete_incident(client):
 
 @pytest.mark.asyncio
 async def test_integrations_endpoint(client):
-    """GET /api/v1/integrations should return connector status."""
+    """GET /api/v1/integrations should return connector and LLM status."""
     resp = await client.get("/api/v1/integrations")
     assert resp.status_code == 200
     data = resp.json()
     assert "integrations" in data
+    assert "llm" in data["integrations"]
     assert "elasticsearch" in data["integrations"]
     assert "github" in data["integrations"]
     assert "loki" in data["integrations"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_and_learn_endpoint(client, monkeypatch):
+    """POST /api/v1/incidents/{id}/resolve-and-learn should resolve and store postmortem."""
+    create_resp = await client.post("/api/v1/incidents", json={
+        "title": "Cache OOM", "severity": "P2",
+    })
+    incident_id = create_resp.json()["id"]
+
+    # Avoid loading sentence-transformers model from network during unit test
+    from services import embedding_service, vector_store
+    monkeypatch.setattr(embedding_service.EmbeddingService, "embed_single", lambda self, t: [])
+
+    class _DummyVS:
+        async def add_documents(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(vector_store, "get_vector_store", lambda: _DummyVS())
+
+    resp = await client.post(
+        f"/api/v1/incidents/{incident_id}/resolve-and-learn",
+        json={"fix_applied": "Added LRU eviction", "affected_services": ["cache-service"]},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "resolved"
+    assert body["postmortem"]["resolution"] == "Added LRU eviction"

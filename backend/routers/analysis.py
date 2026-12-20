@@ -112,6 +112,11 @@ async def get_timeline(
 @router.websocket("/stream")
 async def websocket_stream(websocket: WebSocket, incident_id: str):
     """Real-time streaming of ReAct loop observations and tool calls."""
+    from middleware import verify_websocket_api_key
+
+    if not await verify_websocket_api_key(websocket):
+        return
+
     await manager.connect(websocket, incident_id)
     try:
         while True:
@@ -189,10 +194,14 @@ async def _run_analysis(incident_id: str) -> dict:
             incident.status = IncidentStatus.ANALYZED
 
             await db.commit()
+            budget_summary = budget.get_summary()
             return {
                 "hypotheses_count": len(hypotheses),
                 "clusters": len(clusters),
                 "timeline_events": len(timeline),
+                "tokens_used": budget_summary["tokens_used"],
+                "cost_estimate": budget_summary["cost_estimate_usd"],
+                "degraded": agent.last_degraded,
             }
 
         except Exception as e:

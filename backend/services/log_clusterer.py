@@ -144,13 +144,14 @@ class LogClusterer:
 
         windows: list[list[LogEntry]] = []
         current_window: list[LogEntry] = [timestamped[0]]
-        window_start = timestamped[0].timestamp
+        window_start = self._ensure_aware(timestamped[0].timestamp)
 
         for entry in timestamped[1:]:
-            if (entry.timestamp - window_start).total_seconds() > self.window_seconds:
+            entry_ts = self._ensure_aware(entry.timestamp)
+            if (entry_ts - window_start).total_seconds() > self.window_seconds:
                 windows.append(current_window)
                 current_window = [entry]
-                window_start = entry.timestamp
+                window_start = entry_ts
             else:
                 current_window.append(entry)
 
@@ -218,3 +219,10 @@ class LogClusterer:
             clusters.append(cluster)
 
         return clusters
+
+    @staticmethod
+    def _ensure_aware(dt: datetime) -> datetime:
+        """Normalize naive datetimes (e.g. from SQLite) to UTC-aware."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt

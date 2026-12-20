@@ -59,8 +59,12 @@ async def list_incidents(
     incidents = result.scalars().all()
 
     response = []
+    if not incidents:
+        return response
+
+    counts_map = await _get_bulk_counts(db, [inc.id for inc in incidents])
     for inc in incidents:
-        counts = await _get_counts(db, inc.id)
+        counts = counts_map.get(inc.id, {})
         response.append(
             IncidentListResponse(
                 id=inc.id,
@@ -69,7 +73,9 @@ async def list_incidents(
                 status=inc.status,
                 created_at=inc.created_at,
                 resolved_at=inc.resolved_at,
-                **counts,
+                log_count=counts.get("log_count", 0),
+                commit_count=counts.get("commit_count", 0),
+                alert_count=counts.get("alert_count", 0),
             )
         )
     return response
@@ -122,6 +128,12 @@ async def delete_incident(
 ) -> Response:
     incident = await _get_or_404(db, incident_id)
     await db.delete(incident)
+    await db.flush()
+    try:
+        from services.vector_store import get_vector_store
+        await get_vector_store().delete_by_incident(incident_id)
+    except Exception:
+        pass
     return Response(status_code=204)
 
 
@@ -139,20 +151,36 @@ async def _get_or_404(db: AsyncSession, incident_id: str) -> Incident:
 
 
 async def _get_counts(db: AsyncSession, incident_id: str) -> dict:
-    log_count = await db.scalar(
-        select(func.count()).where(LogEntry.incident_id == incident_id)
-    ) or 0
-    commit_count = await db.scalar(
-        select(func.count()).where(GitCommit.incident_id == incident_id)
-    ) or 0
-    alert_count = await db.scalar(
-        select(func.count()).where(MonitoringAlert.incident_id == incident_id)
-    ) or 0
-    return {
-        "log_count": log_count,
-        "commit_count": commit_count,
-        "alert_count": alert_count,
+    bulk = await _get_bulk_counts(db, [incident_id])
+    return bulk.get(
+        incident_id,
+        {"log_count": 0, "commit_count": 0, "alert_count": 0, "hypothesis_count": 0},
+    )
+
+
+async def _get_bulk_counts(db: AsyncSession, incident_ids: list[str]) -> dict[str, dict]:
+    counts: dict[str, dict] = {
+        iid: {"log_count": 0, "commit_count": 0, "alert_count": 0, "hypothesis_count": 0}
+        for iid in incident_ids
     }
+    if not incident_ids:
+        return counts
+
+    queries = [
+        ("log_count", LogEntry, LogEntry.incident_id),
+        ("commit_count", GitCommit, GitCommit.incident_id),
+        ("alert_count", MonitoringAlert, MonitoringAlert.incident_id),
+        ("hypothesis_count", RootCauseHypothesis, RootCauseHypothesis.incident_id),
+    ]
+    for field, model, col in queries:
+        rows = await db.execute(
+            select(col, func.count()).where(col.in_(incident_ids)).group_by(col)
+        )
+        for iid, cnt in rows.all():
+            if iid in counts:
+                counts[iid][field] = cnt
+
+    return counts
 
 
 def _to_response(

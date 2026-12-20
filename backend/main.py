@@ -139,17 +139,21 @@ async def get_task_status(task_id: str) -> dict:
 
 # ── Incident resolution with memory loop ──────────────────────────────────
 
-from fastapi import Depends
+from fastapi import Body, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
+from typing import Optional
 from database import get_db
+from schemas.incident import IncidentResolve
 
 
 @app.post("/api/v1/incidents/{incident_id}/resolve-and-learn")
 async def resolve_and_learn(
     incident_id: str,
+    payload: Optional[IncidentResolve] = Body(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Resolve incident AND trigger the memory learning loop."""
+    import json
     from sqlalchemy import select
     from models.incident import Incident, IncidentStatus
     from services.embedding_service import EmbeddingService
@@ -166,6 +170,9 @@ async def resolve_and_learn(
 
     incident.status = IncidentStatus.RESOLVED
     incident.resolved_at = datetime.now(timezone.utc)
+    if payload is not None:
+        incident.fix_applied = payload.fix_applied
+        incident.affected_services = json.dumps(payload.affected_services)
     await db.flush()
 
     # Trigger memory loop

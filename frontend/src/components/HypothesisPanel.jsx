@@ -40,10 +40,10 @@ export default function HypothesisPanel({ incidentId }) {
                 const isExpanded = expanded === h.id;
 
                 let evidence = [];
-                try { evidence = JSON.parse(h.supporting_evidence || '[]'); } catch { }
+                try { evidence = JSON.parse(h.supporting_evidence || '[]'); } catch { /* ignore invalid JSON */ }
 
                 let breakdown = {};
-                try { breakdown = JSON.parse(h.evidence_breakdown || '{}'); } catch { }
+                try { breakdown = JSON.parse(h.evidence_breakdown || '{}'); } catch { /* ignore invalid JSON */ }
 
                 const maxBreakdownVal = Math.max(...Object.values(breakdown).map(v => typeof v === 'number' ? v : 0), 1);
 

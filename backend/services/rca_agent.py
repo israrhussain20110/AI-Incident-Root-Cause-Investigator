@@ -84,6 +84,7 @@ class RCAAgent:
         self.llm = LLMClient()
         self.db = None
         self.stream_callback = None
+        self.last_degraded: bool = False
 
     async def generate_hypotheses(
         self,
@@ -99,6 +100,7 @@ class RCAAgent:
         """
         self.db = db
         self.stream_callback = stream_callback
+        self.last_degraded = False
 
         # Get incident details
         result = await db.execute(
@@ -118,7 +120,13 @@ class RCAAgent:
             return llm_hypotheses
 
         # Fallback: deterministic-only hypotheses
+        self.last_degraded = True
         logger.info("llm_degraded_to_deterministic", incident_id=incident_id)
+        if self.stream_callback:
+            await self.stream_callback({
+                "type": "status",
+                "message": "LLM unavailable or budget reached — using deterministic hypotheses.",
+            })
         return self._build_deterministic_hypotheses(incident_id, candidates)
 
     async def _try_llm_analysis(
@@ -162,37 +170,41 @@ class RCAAgent:
         # ReAct Loop
         max_iterations = 5
         response_data = None
-        
+
         for i in range(max_iterations):
+            if self.budget.remaining <= 0 and i > 0:
+                logger.warning("react_token_budget_exhausted", iteration=i)
+                break
+
             response = await self.llm.complete_json(
-                messages, temperature=0.2
+                messages, temperature=0.2, token_budget=self.budget
             )
-            
+
             if not response:
                 return None
-                
+
             if "action" in response:
                 action = response["action"]
                 kwargs = response.get("kwargs", {})
-                
+
                 if hasattr(self, "stream_callback") and self.stream_callback:
                     await self.stream_callback({
-                        "type": "tool_call", 
-                        "tool": action, 
-                        "kwargs": kwargs
+                        "type": "tool_call",
+                        "tool": action,
+                        "kwargs": kwargs,
                     })
-                    
+
                 obs = await tools.execute(action, **kwargs)
-                
+
                 if hasattr(self, "stream_callback") and self.stream_callback:
                     await self.stream_callback({
-                        "type": "observation", 
-                        "result": obs[:200] + "..." if len(obs) > 200 else obs
+                        "type": "observation",
+                        "result": obs[:200] + "..." if len(obs) > 200 else obs,
                     })
-                    
+
                 messages.append({"role": "assistant", "content": json.dumps(response)})
                 messages.append({"role": "user", "content": f"Observation: {obs}"})
-            
+
             elif "hypotheses" in response:
                 response_data = response
                 if hasattr(self, "stream_callback") and self.stream_callback:
@@ -207,13 +219,8 @@ class RCAAgent:
 
         # Parse into ORM objects
         hypotheses: list[RootCauseHypothesis] = []
-        for h_data in response["hypotheses"][:5]:
-            # Find matching deterministic candidate
-            det_score = 0.0
-            for c in candidates:
-                if c.title.lower() in h_data.get("title", "").lower():
-                    det_score = c.total_score
-                    break
+        for h_data in response_data["hypotheses"][:5]:
+            det_score = self._match_deterministic_score(h_data, candidates)
 
             hypothesis = RootCauseHypothesis(
                 incident_id=incident.id,
@@ -298,9 +305,14 @@ class RCAAgent:
             1 for e in timeline
             if e.severity in ("ERROR", "FATAL", "CRITICAL")
         )
+        severity_val = (
+            incident.severity.value
+            if hasattr(incident.severity, "value")
+            else str(incident.severity)
+        )
         return (
             f"Incident: {incident.title}\n"
-            f"Severity: {incident.severity.value}\n"
+            f"Severity: {severity_val}\n"
             f"Description: {incident.description}\n"
             f"Timeline events: {len(timeline)}\n"
             f"Error-level events: {error_count}\n"
@@ -323,3 +335,28 @@ class RCAAgent:
                 f"(total_score={c.total_score:.0f}, {breakdown})"
             )
         return "\n".join(lines) if lines else "No deterministic candidates found."
+
+    @staticmethod
+    def _match_deterministic_score(
+        h_data: dict, candidates: list[CorrelationCandidate]
+    ) -> float:
+        """Match an AI hypothesis back to its closest deterministic candidate score."""
+        if not candidates:
+            return 0.0
+        haystack = " ".join([
+            str(h_data.get("title", "")),
+            str(h_data.get("description", "")),
+            json.dumps(h_data.get("supporting_evidence", [])),
+        ]).lower()
+
+        best_score = 0.0
+        best_overlap = 0
+        for c in candidates:
+            if c.title.lower() in haystack:
+                return c.total_score
+            tokens = [t for t in c.title.lower().replace(":", " ").split() if len(t) >= 4]
+            overlap = sum(1 for t in tokens if t in haystack)
+            if overlap > best_overlap:
+                best_overlap = overlap
+                best_score = c.total_score
+        return best_score if best_overlap >= 1 else 0.0

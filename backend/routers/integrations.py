@@ -23,6 +23,12 @@ async def list_integrations() -> dict:
     gh_conn = GitHubConnector()
 
     integrations = {
+        "llm": {
+            "configured": settings.llm_available,
+            "provider": settings.effective_llm_provider,
+            "model": settings.effective_llm_model,
+            "base_url": _mask_url(settings.effective_llm_base_url),
+        },
         "elasticsearch": {
             "configured": bool(settings.elasticsearch_url),
             "url": _mask_url(settings.elasticsearch_url),
@@ -50,7 +56,28 @@ async def test_integration(provider: str) -> dict:
     import httpx
     from datetime import datetime, timezone
 
-    if provider == "elasticsearch":
+    if provider == "llm":
+        if not settings.llm_available:
+            return {"status": "error", "message": "No LLM / OpenRouter API key configured"}
+        try:
+            from services.llm_client import LLMClient
+            llm = LLMClient()
+            reply = await llm.complete(
+                messages=[{"role": "user", "content": "Reply with OK"}],
+                temperature=0.0,
+                max_tokens=10,
+            )
+            if reply:
+                return {
+                    "status": "ok",
+                    "provider": settings.effective_llm_provider,
+                    "model": settings.effective_llm_model,
+                }
+            return {"status": "error", "message": "LLM request failed or returned empty"}
+        except Exception as e:
+            return {"status": "error", "message": str(e)}
+
+    elif provider == "elasticsearch":
         if not settings.elasticsearch_url:
             return {"status": "error", "message": "Elasticsearch URL not configured"}
         try:

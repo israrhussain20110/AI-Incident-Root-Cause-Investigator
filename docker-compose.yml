@@ -16,15 +16,22 @@ services:
       - LOG_LEVEL=info
       - HF_HOME=/tmp/hf_cache
       - SENTENCE_TRANSFORMERS_HOME=/tmp/st_cache
-      # Uncomment and set to enable AI-enhanced analysis:
-      # - LLM_API_KEY=your-key-here
-      # - LLM_BASE_URL=https://api.openai.com/v1
-      # - LLM_MODEL=gpt-4o-mini
-      # Security (uncomment to enable auth):
-      # - API_KEY=your-secure-api-key-here
-      # - WEBHOOK_SECRET=your-webhook-hmac-secret
-      - CORS_ORIGINS=http://localhost:5173,http://localhost:3000
-      - RATE_LIMIT_PER_MINUTE=120
+      # LLM Provider (OpenRouter, OpenAI, DeepSeek, or any OpenAI-compatible API)
+      - LLM_PROVIDER=${LLM_PROVIDER:-auto}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      # OpenRouter support
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_BASE_URL=${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openai/gpt-4o-mini}
+      - OPENROUTER_SITE_URL=${OPENROUTER_SITE_URL:-http://localhost:5173}
+      - OPENROUTER_APP_NAME=${OPENROUTER_APP_NAME:-AI Incident Root Cause Investigator}
+      # Security (set in .env to enable auth)
+      - API_KEY=${API_KEY:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      - RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-120}
     user: "0:0"  # Run as root for dev bind-mount compatibility
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     restart: unless-stopped
@@ -33,6 +40,18 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: irca-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   backend-data:

@@ -30,7 +30,7 @@ graph TB
     end
 
     subgraph Core["Core Analysis Engine"]
-        LC["Log Clusterer<br/>(Drain3)"]
+        LC["Log Clusterer<br/>(TF-IDF + Time Window)"]
         TB["Timeline Builder"]
         CE["Correlation Engine<br/>(Deterministic)"]
         EMB["Embedding Service<br/>(sentence-transformers)"]
@@ -113,7 +113,7 @@ sequenceDiagram
 
     WH->>CE: Start Analysis Pipeline
     CE->>DB: Load logs, commits, alerts
-    CE->>CE: Cluster logs (Drain3)
+    CE->>CE: Cluster logs (TF-IDF)
     CE->>CE: Build timeline
     CE->>CE: Score candidates (deterministic)
 
@@ -140,7 +140,7 @@ sequenceDiagram
 graph LR
     subgraph Pipeline["Analysis Pipeline"]
         direction TB
-        A["1. Log Clustering<br/>(Drain3 algorithm)"] --> B["2. Timeline Construction<br/>(Chronological merge)"]
+        A["1. Log Clustering<br/>(Time-Window + TF-IDF)"] --> B["2. Timeline Construction<br/>(Chronological merge)"]
         B --> C["3. Deterministic Correlation<br/>(Rule-based scoring)"]
         C --> D{"LLM Available?"}
         D -->|Yes| E["4. RAG Context Retrieval<br/>(ChromaDB k-NN)"]
@@ -157,11 +157,12 @@ The deterministic correlation engine applies these rule-based signals **before**
 
 | Signal | Weight | Description |
 |--------|--------|-------------|
-| `deployment_proximity` | 30 | Commit deployed within ±30 min of first alert |
-| `error_spike_correlation` | 25 | Error log frequency spikes near alert time |
+| `deployment_proximity` | 30 | Commit deployed within ±10 min of first error |
+| `service_match` | 25 | Changed files match error/alert source |
 | `config_change_detected` | 20 | Config files modified in recent commits |
-| `service_dependency` | 15 | Changed service matches alert source |
-| `historical_similarity` | 10 | RAG retrieves similar past incidents |
+| `alert_precedence` | 20 | Alert fired within 10 min before error log cluster |
+| `log_burst_intensity` | 15 | Cluster frequency burst ≥ 5x average |
+| `error_escalation` | 10 | Severity escalated across error log timeline |
 
 ### Security Middleware Stack
 
@@ -202,6 +203,6 @@ Key architectural trade-offs are documented as Architecture Decision Records:
 | **SQLite + aiosqlite** | Zero-config for dev, async-compatible, sufficient for single-node |
 | **ChromaDB** | Embedded vector store, no external dependency, Python-native |
 | **sentence-transformers** | Local embeddings, no API cost, low latency |
-| **Drain3** | State-of-the-art log parsing without manual regex |
+| **TF-IDF + Cosine** | Lightweight semantic log clustering within time windows, zero external state |
 | **httpx** | Async HTTP client with timeout/retry for external connectors |
 | **structlog** | Structured JSON logging, production-ready from day one |

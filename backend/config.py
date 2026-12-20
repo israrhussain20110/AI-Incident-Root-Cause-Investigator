@@ -21,10 +21,18 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # ── LLM ──────────────────────────────────────────────────────────────
+    # ── LLM (OpenAI, OpenRouter, DeepSeek, or any OpenAI-compatible API) ─
+    llm_provider: str = "auto"  # auto | openai | openrouter | deepseek | custom
     llm_api_key: Optional[str] = None
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
+
+    # OpenRouter-specific configuration
+    openrouter_api_key: Optional[str] = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_model: str = "openai/gpt-4o-mini"
+    openrouter_site_url: Optional[str] = "http://localhost:5173"
+    openrouter_app_name: str = "AI Incident Root Cause Investigator"
 
     # ── Database ─────────────────────────────────────────────────────────
     database_url: str = "sqlite+aiosqlite:///./data/incident_investigator.db"
@@ -64,9 +72,58 @@ class Settings(BaseSettings):
 
     # ── Derived ──────────────────────────────────────────────────────────
     @property
+    def is_openrouter(self) -> bool:
+        """True when OpenRouter should be used as the active LLM provider."""
+        provider = (self.llm_provider or "auto").lower().strip()
+        if provider == "openrouter":
+            return True
+        if provider in ("openai", "deepseek", "custom"):
+            return False
+        if "openrouter.ai" in (self.llm_base_url or "").lower():
+            return True
+        return bool(self.openrouter_api_key and not self.llm_api_key)
+
+    @property
+    def effective_llm_api_key(self) -> Optional[str]:
+        """Resolve active API key across OpenRouter and generic LLM settings."""
+        if self.is_openrouter:
+            return self.openrouter_api_key or self.llm_api_key
+        return self.llm_api_key or self.openrouter_api_key
+
+    @property
+    def effective_llm_base_url(self) -> str:
+        """Resolve active OpenAI-compatible base URL."""
+        if self.is_openrouter:
+            if "openrouter.ai" in (self.llm_base_url or "").lower():
+                return self.llm_base_url
+            return self.openrouter_base_url
+        return self.llm_base_url
+
+    @property
+    def effective_llm_model(self) -> str:
+        """Resolve active model name, defaulting appropriately for OpenRouter."""
+        if self.is_openrouter:
+            if self.llm_model != "gpt-4o-mini":
+                return self.llm_model
+            return self.openrouter_model
+        return self.llm_model
+
+    @property
+    def effective_llm_provider(self) -> str:
+        """Human-readable active provider name."""
+        if self.is_openrouter:
+            return "openrouter"
+        url = (self.effective_llm_base_url or "").lower()
+        if "deepseek" in url:
+            return "deepseek"
+        if "openai.com" in url:
+            return "openai"
+        return self.llm_provider if self.llm_provider != "auto" else "custom"
+
+    @property
     def llm_available(self) -> bool:
         """True when an LLM API key has been configured."""
-        return bool(self.llm_api_key)
+        return bool(self.effective_llm_api_key)
 
     @property
     def data_dir(self) -> Path:
