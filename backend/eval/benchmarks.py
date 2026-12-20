@@ -256,4 +256,114 @@ BENCHMARKS = [
             },
         ],
     },
+    {
+        "name": "dns_resolution_failure",
+        "description": "CoreDNS misconfiguration causes intermittent service discovery failures",
+        "severity": "P1",
+        "ground_truth": {
+            "root_cause": "CoreDNS config",
+            "causal_commit_sha": "dns1122",
+            "causal_alert": "DNSLookupFailures",
+        },
+        "logs": [
+            '2024-06-01T11:00:00Z INFO [coredns] Corefile reloaded',
+            '2024-06-01T11:00:05Z ERROR [checkout-service] DNS lookup failed for payment-service.svc.cluster.local',
+            '2024-06-01T11:00:06Z ERROR [checkout-service] DNS lookup failed for payment-service.svc.cluster.local',
+            '2024-06-01T11:00:08Z ERROR [order-service] EAI_AGAIN resolving inventory-service',
+            '2024-06-01T11:00:12Z FATAL [checkout-service] Payment requests failing with NXDOMAIN',
+        ],
+        "commits": [
+            {
+                "sha": "dns112233445566",
+                "author": "infra@company.com",
+                "message": "Update CoreDNS Corefile upstream resolver timeout settings",
+                "timestamp": "2024-06-01T10:57:00Z",
+                "files_changed": ["k8s/coredns/Corefile.yaml"],
+                "diff_summary": "Changed DNS forward timeout from 2s to 200ms",
+            },
+        ],
+        "alerts": [
+            {
+                "alert_name": "DNSLookupFailures",
+                "severity": "critical",
+                "source": "coredns",
+                "timestamp": "2024-06-01T11:00:10Z",
+                "description": "CoreDNS NXDOMAIN/SERVFAIL rate spiked above 40%",
+                "metric_value": 45.2,
+                "metric_name": "coredns_dns_responses_error_percent",
+            },
+        ],
+    },
+    {
+        "name": "tls_cert_expiry",
+        "description": "Expired ingress TLS certificate breaks HTTPS traffic",
+        "severity": "P1",
+        "ground_truth": {
+            "root_cause": "TLS certificate expired",
+            "causal_commit_sha": "tls9988",
+            "causal_alert": "TLSCertExpired",
+        },
+        "logs": [
+            '2024-07-10T00:00:01Z ERROR [ingress] SSL_do_handshake() failed: certificate has expired',
+            '2024-07-10T00:00:02Z ERROR [api-client] TLS handshake error: x509: certificate has expired',
+            '2024-07-10T00:00:05Z FATAL [ingress] 100% HTTPS errors on api.example.com',
+        ],
+        "commits": [
+            {
+                "sha": "tls998877665544",
+                "author": "sre@company.com",
+                "message": "Disable cert-manager auto-renewal cron during ingress migration",
+                "timestamp": "2024-07-09T23:55:00Z",
+                "files_changed": ["k8s/ingress/cert-manager.yaml"],
+                "diff_summary": "Set secret auto_renew=false in tls config",
+            },
+        ],
+        "alerts": [
+            {
+                "alert_name": "TLSCertExpired",
+                "severity": "critical",
+                "source": "ingress",
+                "timestamp": "2024-07-10T00:00:04Z",
+                "description": "TLS certificate expiry <= 0 days",
+                "metric_value": -1.0,
+                "metric_name": "ssl_cert_days_remaining",
+            },
+        ],
+    },
+    {
+        "name": "k8s_bad_rollout",
+        "description": "Kubernetes deployment crash-loops after bad environment secret change",
+        "severity": "P1",
+        "ground_truth": {
+            "root_cause": "bad rollout",
+            "causal_commit_sha": "k8s7766",
+            "causal_alert": "PodCrashLoopBackOff",
+        },
+        "logs": [
+            '2024-08-05T09:10:00Z INFO [k8s] Rolling out billing-service:v2.4.1',
+            '2024-08-05T09:10:15Z ERROR [billing-service] Missing required env var STRIPE_SECRET_KEY',
+            '2024-08-05T09:10:20Z FATAL [k8s] Pod billing-service-7f9b CrashLoopBackOff',
+        ],
+        "commits": [
+            {
+                "sha": "k8s776655443322",
+                "author": "dev@company.com",
+                "message": "Rename billing-service deployment env secret key",
+                "timestamp": "2024-08-05T09:08:00Z",
+                "files_changed": ["k8s/billing-service/deployment.yaml"],
+                "diff_summary": "Renamed STRIPE_SECRET_KEY in env secret config",
+            },
+        ],
+        "alerts": [
+            {
+                "alert_name": "PodCrashLoopBackOff",
+                "severity": "critical",
+                "source": "billing-service",
+                "timestamp": "2024-08-05T09:10:22Z",
+                "description": "Pods restarting continuously",
+                "metric_value": 5,
+                "metric_name": "kube_pod_container_status_restarts_total",
+            },
+        ],
+    },
 ]

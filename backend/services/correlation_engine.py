@@ -13,6 +13,7 @@ import structlog
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from models.log_entry import LogEntry
 from models.git_commit import GitCommit
 from models.alert import MonitoringAlert
@@ -26,7 +27,7 @@ class CorrelationCandidate:
 
     __slots__ = (
         "id", "source_type", "title", "description", "total_score",
-        "score_breakdown", "evidence_ids", "related_events"
+        "score_breakdown", "evidence_ids", "evidence_labels", "related_events"
     )
 
     def __init__(self, source_id: str, source_type: str, title: str, description: str):
@@ -37,13 +38,23 @@ class CorrelationCandidate:
         self.total_score: float = 0.0
         self.score_breakdown: dict[str, float] = {}
         self.evidence_ids: list[str] = []
+        self.evidence_labels: list[str] = []
         self.related_events: list[str] = []
 
-    def add_signal(self, signal_name: str, score: float, evidence_id: str = "") -> None:
+    def add_signal(
+        self,
+        signal_name: str,
+        score: float,
+        evidence_id: str = "",
+        evidence_label: str = "",
+    ) -> None:
         self.score_breakdown[signal_name] = score
         self.total_score += score
-        if evidence_id:
+        if evidence_id and evidence_id not in self.evidence_ids:
             self.evidence_ids.append(evidence_id)
+        label = evidence_label or f"{signal_name.replace('_', ' ')} (+{score:.1f})"
+        if label not in self.evidence_labels:
+            self.evidence_labels.append(label)
 
 
 class CorrelationEngine:
@@ -56,9 +67,22 @@ class CorrelationEngine:
     # Scoring weights
     DEPLOYMENT_PROXIMITY_SCORE = 30
     SERVICE_MATCH_SCORE = 25
+    CONFIG_CHANGE_SCORE = 20
     ALERT_PRECEDENCE_SCORE = 20
     LOG_BURST_SCORE = 15
+    RISKY_DIFF_SCORE = 15
+    SERVICE_DEPENDENCY_SCORE = 15
     ERROR_ESCALATION_SCORE = 10
+
+    CONFIG_FILE_PATTERNS = (
+        ".yml", ".yaml", ".json", ".toml", ".env", ".ini", ".conf",
+        "dockerfile", "nginx", "config/",
+    )
+    RISKY_DIFF_KEYWORDS = (
+        "max_connections", "pool_size", "max_pool", "timeout", "retry",
+        "secret", "jwt_secret", "heap", "memory", "oom", "eviction",
+        "upstream", "rate_limit", "circuit_breaker",
+    )
 
     async def correlate(
         self,
@@ -77,11 +101,14 @@ class CorrelationEngine:
         log_clusters = self._extract_clusters(timeline)
 
         # ── Rule 1: Deployment Proximity ─────────────────────────────────
-        error_times = [e.timestamp for e in error_entries if e.timestamp]
+        error_times = [self._ensure_aware(e.timestamp) for e in error_entries if e.timestamp]
         if error_times:
             first_error = min(error_times)
             for commit in commits:
-                delta = abs((first_error - commit.timestamp).total_seconds())
+                commit_ts = self._ensure_aware(commit.timestamp)
+                if not commit_ts:
+                    continue
+                delta = abs((first_error - commit_ts).total_seconds())
                 if delta <= 600:  # Within ±10 minutes
                     cand = self._get_or_create_candidate(
                         candidates, commit.id, "commit",
@@ -94,26 +121,88 @@ class CorrelationEngine:
                         "deployment_proximity",
                         round(score, 1),
                         commit.id,
+                        f"commit {commit.sha[:8]} deployed {int(round(delta))}s from first error",
                     )
 
-        # ── Rule 2: Service Match (commit files ↔ error source) ─────────
+        # ── Rule 2: Service Match, Dependency Graph & Config Change ──────
         error_sources = {e.source for e in error_entries if e.source}
+        alert_sources = {a.source for a in alerts if a.source}
+        all_sources = error_sources | alert_sources
+        dep_map = self._load_service_dependencies()
+        upstream_deps: set[str] = set()
+        for src in all_sources:
+            upstream_deps.update(dep_map.get(src.lower(), []))
+
         for commit in commits:
+            files: list[str] = []
             if commit.files_changed:
                 try:
                     files = json.loads(commit.files_changed)
                 except (json.JSONDecodeError, TypeError):
                     files = []
 
-                for source in error_sources:
+                for source in all_sources:
                     if any(source.lower() in f.lower() for f in files):
                         cand = self._get_or_create_candidate(
                             candidates, commit.id, "commit",
                             f"Commit {commit.sha[:8]}: {commit.message[:100]}",
-                            f"Changed files matching error source: {source}"
+                            f"Changed files matching error/alert source: {source}"
                         )
-                        cand.add_signal("service_match", self.SERVICE_MATCH_SCORE, commit.id)
+                        cand.add_signal(
+                            "service_match",
+                            self.SERVICE_MATCH_SCORE,
+                            commit.id,
+                            f"commit {commit.sha[:8]} touches {source}",
+                        )
                         break
+
+                if upstream_deps:
+                    for dep in upstream_deps:
+                        if any(dep.lower() in f.lower() for f in files):
+                            cand = self._get_or_create_candidate(
+                                candidates, commit.id, "commit",
+                                f"Commit {commit.sha[:8]}: {commit.message[:100]}",
+                                f"Changed upstream dependency matching: {dep}"
+                            )
+                            cand.add_signal(
+                                "service_dependency",
+                                self.SERVICE_DEPENDENCY_SCORE,
+                                commit.id,
+                                f"commit {commit.sha[:8]} modifies upstream dependency {dep}",
+                            )
+                            break
+
+                config_files = [
+                    f for f in files
+                    if any(pat in f.lower() for pat in self.CONFIG_FILE_PATTERNS)
+                ]
+                if config_files:
+                    cand = self._get_or_create_candidate(
+                        candidates, commit.id, "commit",
+                        f"Commit {commit.sha[:8]}: {commit.message[:100]}",
+                        f"Modified config files: {', '.join(config_files[:3])}"
+                    )
+                    cand.add_signal(
+                        "config_change_detected",
+                        self.CONFIG_CHANGE_SCORE,
+                        commit.id,
+                        f"commit {commit.sha[:8]} changed config {', '.join(config_files[:2])}",
+                    )
+
+            diff_text = f"{commit.message or ''} {commit.diff_summary or ''}".lower()
+            matched_kw = [kw for kw in self.RISKY_DIFF_KEYWORDS if kw in diff_text]
+            if matched_kw:
+                cand = self._get_or_create_candidate(
+                    candidates, commit.id, "commit",
+                    f"Commit {commit.sha[:8]}: {commit.message[:100]}",
+                    f"Risky change keywords: {', '.join(matched_kw[:3])}"
+                )
+                cand.add_signal(
+                    "risky_diff_pattern",
+                    self.RISKY_DIFF_SCORE,
+                    commit.id,
+                    f"commit {commit.sha[:8]} matches risky keyword(s): {', '.join(matched_kw[:2])}",
+                )
 
         # ── Rule 3: Alert Precedence ─────────────────────────────────────
         error_clusters = [c for c in log_clusters if c.get("severity") in ("ERROR", "FATAL", "CRITICAL")]
@@ -245,3 +334,19 @@ class CorrelationEngine:
         if dt.tzinfo is None:
             return dt.replace(tzinfo=timezone.utc)
         return dt
+
+    @staticmethod
+    def _load_service_dependencies() -> dict[str, list[str]]:
+        if not settings.service_dependencies:
+            return {}
+        try:
+            raw = json.loads(settings.service_dependencies)
+            if isinstance(raw, dict):
+                return {
+                    str(k).lower(): [str(v) for v in vals]
+                    for k, vals in raw.items()
+                    if isinstance(vals, list)
+                }
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return {}

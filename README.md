@@ -76,7 +76,7 @@ graph TB
 
 ```mermaid
 graph LR
-    A["Log Clustering<br/>(Drain3)"] --> B["Timeline<br/>Construction"]
+    A["Log Clustering<br/>(Time-Window + TF-IDF)"] --> B["Timeline<br/>Construction"]
     B --> C["Deterministic<br/>Correlation"]
     C --> D{"LLM?"}
     D -->|Yes| E["RAG Context<br/>+ ReAct Loop"]
@@ -256,7 +256,7 @@ Test coverage includes:
 | Database | SQLite (aiosqlite) |
 | Vector Store | ChromaDB |
 | Embeddings | sentence-transformers (all-MiniLM-L6-v2) |
-| LLM | OpenAI-compatible (GPT-4o, DeepSeek, etc.) |
+| LLM | OpenAI-compatible (OpenRouter, GPT-4o, DeepSeek, etc.) |
 | HTTP Client | httpx (async, with timeouts) |
 | Logging | structlog (structured JSON) |
 | Container | Docker, multi-stage build |

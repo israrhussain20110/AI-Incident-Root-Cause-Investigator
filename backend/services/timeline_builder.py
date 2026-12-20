@@ -5,7 +5,7 @@ unified chronological timeline and detects cascade failure patterns.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import structlog
@@ -47,6 +47,12 @@ class TimelineBuilder:
             else:
                 unclustered.append(entry)
 
+        avg_cluster_size = (
+            sum(len(entries) for entries in clusters.values()) / len(clusters)
+            if clusters
+            else 1.0
+        )
+
         for cluster_id, entries in clusters.items():
             first = entries[0]
             levels = [e.level for e in entries if e.level]
@@ -58,17 +64,19 @@ class TimelineBuilder:
 
             messages = list({e.parsed_message or e.raw_text for e in entries[:5]})
             summary = " | ".join(messages[:3])
+            burst_factor = round(len(entries) / max(avg_cluster_size, 1.0), 2)
 
             events.append(TimelineEvent(
                 id=cluster_id,
                 event_type="log_cluster",
-                timestamp=first.timestamp or first.ingested_at,
+                timestamp=self._ensure_aware(first.timestamp or first.ingested_at),
                 title=f"Log Cluster ({len(entries)} entries)",
                 description=summary,
                 severity=severity,
                 source=first.source,
                 metadata={
                     "entry_count": len(entries),
+                    "burst_factor": burst_factor,
                     "levels": list(set(levels)),
                     "first_line": first.line_number,
                 },
@@ -78,7 +86,7 @@ class TimelineBuilder:
             events.append(TimelineEvent(
                 id=entry.id,
                 event_type="log_entry",
-                timestamp=entry.timestamp or entry.ingested_at,
+                timestamp=self._ensure_aware(entry.timestamp or entry.ingested_at),
                 title=entry.level or "LOG",
                 description=entry.parsed_message or entry.raw_text,
                 severity=entry.level,
@@ -95,7 +103,7 @@ class TimelineBuilder:
             events.append(TimelineEvent(
                 id=commit.id,
                 event_type="commit",
-                timestamp=commit.timestamp,
+                timestamp=self._ensure_aware(commit.timestamp),
                 title=f"Commit {commit.sha[:8]}",
                 description=commit.message,
                 source=commit.author,
@@ -117,7 +125,7 @@ class TimelineBuilder:
             events.append(TimelineEvent(
                 id=alert.id,
                 event_type="alert",
-                timestamp=alert.timestamp,
+                timestamp=self._ensure_aware(alert.timestamp),
                 title=alert.alert_name,
                 description=alert.description or f"Metric: {alert.metric_name} = {alert.metric_value}",
                 severity=alert.severity,
@@ -181,3 +189,10 @@ class TimelineBuilder:
                         break
 
         return events
+
+    @staticmethod
+    def _ensure_aware(dt: datetime) -> datetime:
+        """Normalize naive datetimes (e.g. from SQLite) to UTC-aware."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt

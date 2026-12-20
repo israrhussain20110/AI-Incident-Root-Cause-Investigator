@@ -5,6 +5,7 @@ No API calls needed. Model runs entirely on CPU.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 import structlog
@@ -38,14 +39,26 @@ class EmbeddingService:
         """Generate embeddings for a list of texts."""
         if not texts:
             return []
-        model = _get_model()
-        embeddings = model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
-        return embeddings.tolist()
+        try:
+            model = _get_model()
+            embeddings = model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
+            return embeddings.tolist()
+        except Exception as e:
+            logger.warning("embedding_generation_failed", error=str(e))
+            return []
+
+    async def embed_texts_async(self, texts: list[str]) -> list[list[float]]:
+        """Run CPU-bound embedding generation off the main event loop."""
+        return await asyncio.to_thread(self.embed_texts, texts)
 
     def embed_single(self, text: str) -> list[float]:
         """Generate embedding for a single text."""
         result = self.embed_texts([text])
         return result[0] if result else []
+
+    async def embed_single_async(self, text: str) -> list[float]:
+        """Run single embedding generation off the main event loop."""
+        return await asyncio.to_thread(self.embed_single, text)
 
     async def embed_incident_data(
         self,
@@ -77,15 +90,16 @@ class EmbeddingService:
             })
 
         if cluster_docs:
-            embeddings = self.embed_texts(cluster_docs)
-            await vector_store.add_documents(
-                collection="log_clusters",
-                ids=cluster_ids,
-                documents=cluster_docs,
-                embeddings=embeddings,
-                metadatas=cluster_metadata,
-            )
-            counts["log_clusters"] = len(cluster_docs)
+            embeddings = await self.embed_texts_async(cluster_docs)
+            if embeddings:
+                await vector_store.add_documents(
+                    collection="log_clusters",
+                    ids=cluster_ids,
+                    documents=cluster_docs,
+                    embeddings=embeddings,
+                    metadatas=cluster_metadata,
+                )
+                counts["log_clusters"] = len(cluster_docs)
 
         # ── Embed commit messages ────────────────────────────────────────
         commit_result = await db.execute(
@@ -112,15 +126,16 @@ class EmbeddingService:
                     "author": c.author,
                 })
 
-            embeddings = self.embed_texts(commit_docs)
-            await vector_store.add_documents(
-                collection="commits",
-                ids=commit_ids,
-                documents=commit_docs,
-                embeddings=embeddings,
-                metadatas=commit_metadata,
-            )
-            counts["commits"] = len(commit_docs)
+            embeddings = await self.embed_texts_async(commit_docs)
+            if embeddings:
+                await vector_store.add_documents(
+                    collection="commits",
+                    ids=commit_ids,
+                    documents=commit_docs,
+                    embeddings=embeddings,
+                    metadatas=commit_metadata,
+                )
+                counts["commits"] = len(commit_docs)
 
         # ── Embed alert descriptions ────────────────────────────────────
         alert_result = await db.execute(
@@ -145,15 +160,16 @@ class EmbeddingService:
                     "source": a.source,
                 })
 
-            embeddings = self.embed_texts(alert_docs)
-            await vector_store.add_documents(
-                collection="alerts",
-                ids=alert_ids,
-                documents=alert_docs,
-                embeddings=embeddings,
-                metadatas=alert_metadata,
-            )
-            counts["alerts"] = len(alert_docs)
+            embeddings = await self.embed_texts_async(alert_docs)
+            if embeddings:
+                await vector_store.add_documents(
+                    collection="alerts",
+                    ids=alert_ids,
+                    documents=alert_docs,
+                    embeddings=embeddings,
+                    metadatas=alert_metadata,
+                )
+                counts["alerts"] = len(alert_docs)
 
         logger.info("incident_data_embedded", incident_id=incident_id, **counts)
         return counts

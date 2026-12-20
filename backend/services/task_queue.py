@@ -56,6 +56,7 @@ class TaskQueue:
 
     def __init__(self) -> None:
         self._tasks: dict[str, TaskInfo] = {}
+        self._running_tasks: set[asyncio.Task] = set()
         self._max_history = 200
 
     def submit(
@@ -67,7 +68,9 @@ class TaskQueue:
         task_id = str(uuid.uuid4())
         info = TaskInfo(task_id)
         self._tasks[task_id] = info
-        asyncio.create_task(self._execute(info, coro_func, *args))
+        task = asyncio.create_task(self._execute(info, coro_func, *args))
+        self._running_tasks.add(task)
+        task.add_done_callback(self._running_tasks.discard)
         self._prune_history()
         return task_id
 

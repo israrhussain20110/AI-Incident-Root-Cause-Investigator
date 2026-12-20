@@ -27,6 +27,7 @@ class MonitoringAlert(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     metric_value: Mapped[float | None] = mapped_column(Float, nullable=True)
     metric_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    fingerprint: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
 
     ingested_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

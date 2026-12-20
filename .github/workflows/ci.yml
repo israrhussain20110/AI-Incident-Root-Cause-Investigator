@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend test dependencies
+        run: |
+          pip install --upgrade pip
+          pip install fastapi==0.115.6 uvicorn==0.34.0 "pydantic[email]==2.10.4" \
+            pydantic-settings==2.7.1 "sqlalchemy[asyncio]==2.0.36" aiosqlite==0.20.0 \
+            openai==1.58.1 scikit-learn==1.6.1 python-multipart==0.0.20 \
+            python-dotenv==1.0.1 structlog==24.4.0 httpx==0.28.1 tenacity==9.0.0 \
+            pytest==8.3.4 pytest-asyncio==0.25.0 ruff
+      - name: Run pytest
+        working-directory: backend
+        run: python -m pytest ../tests/ -v --tb=short
+      - name: Lint (syntax/undefined names)
+        run: ruff check backend/ --select F,E9
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  docker-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config -q
+      - run: docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q

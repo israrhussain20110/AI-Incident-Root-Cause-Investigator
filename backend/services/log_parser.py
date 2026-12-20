@@ -64,26 +64,43 @@ LEVEL_PRIORITY = {
 
 
 def _parse_timestamp(ts_str: str) -> Optional[datetime]:
-    """Best-effort timestamp parsing."""
+    """Best-effort timestamp parsing returning timezone-aware UTC datetimes."""
+    if not ts_str or not isinstance(ts_str, str):
+        return None
+    cleaned = ts_str.strip()
+    if not cleaned:
+        return None
+
+    # Try ISO 8601 directly first (handles arbitrary fractional seconds and offsets)
+    try:
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        pass
+
     formats = [
-        "%Y-%m-%dT%H:%M:%S.%fZ",
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%dT%H:%M:%S.%f%z",
-        "%Y-%m-%dT%H:%M:%S%z",
         "%Y-%m-%d %H:%M:%S.%f",
         "%Y-%m-%d %H:%M:%S",
         "%d/%b/%Y:%H:%M:%S %z",
     ]
     for fmt in formats:
         try:
-            return datetime.strptime(ts_str.strip(), fmt).replace(
-                tzinfo=timezone.utc
-            ) if "z" not in fmt.lower() and "%z" not in fmt else datetime.strptime(
-                ts_str.strip(), fmt
-            )
+            dt = datetime.strptime(cleaned, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
         except ValueError:
             continue
-    return None
+
+    # Syslog timestamp without year: "Mar  4 12:05:23"
+    try:
+        normalized_syslog = re.sub(r"\s+", " ", cleaned)
+        dt = datetime.strptime(normalized_syslog, "%b %d %H:%M:%S")
+        return dt.replace(year=datetime.now(timezone.utc).year, tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 class LogParser:
@@ -114,8 +131,40 @@ class LogParser:
         return self._parse_generic(line)
 
     def parse_batch(self, lines: list[str]) -> list[dict]:
-        """Parse a batch of log lines."""
-        return [self.parse_line(line) for line in lines if line.strip()]
+        """Parse a batch of log lines (grouping multiline stack traces first)."""
+        grouped = self.group_multiline_logs(lines)
+        return [self.parse_line(line) for line in grouped if line.strip()]
+
+    @staticmethod
+    def group_multiline_logs(lines: list[str]) -> list[str]:
+        """
+        Merge multiline stack traces (Python tracebacks, Java/Node stack frames,
+        indented continuation lines, and final Python exception lines) onto their
+        preceding log entry.
+        """
+        continuation_re = re.compile(
+            r"^(?:\s+|at\s+\S+\(|Caused by:|Traceback \(most recent call last\):|\.\.\.\s+\d+\s+more)"
+        )
+        py_exc_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit|Interrupt|Failure):")
+        grouped: list[str] = []
+        in_traceback = False
+        for raw in lines:
+            if not raw.strip():
+                in_traceback = False
+                continue
+            if grouped and (
+                continuation_re.match(raw)
+                or (in_traceback and py_exc_re.match(raw))
+            ):
+                grouped[-1] = f"{grouped[-1]}\n{raw.rstrip()}"
+                if "Traceback (most recent call last):" in raw or raw.lstrip().startswith('File "'):
+                    in_traceback = True
+                elif py_exc_re.match(raw):
+                    in_traceback = False
+            else:
+                grouped.append(raw.rstrip())
+                in_traceback = "Traceback (most recent call last):" in raw
+        return grouped
 
     def _parse_json(self, line: str) -> Optional[dict]:
         try:

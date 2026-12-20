@@ -70,10 +70,10 @@ class TokenBudgetManager:
         return context
 
     def record_usage(self, prompt_tokens: int, completion_tokens: int) -> None:
-        """Record actual token usage from an LLM response."""
-        self.tokens_used = prompt_tokens + completion_tokens
-        # Rough cost estimate (GPT-4o-mini pricing: $0.15/1M input, $0.60/1M output)
-        self.cost_estimate = (
+        """Accumulate actual token usage across LLM calls."""
+        self.tokens_used += prompt_tokens + completion_tokens
+        # Rough cost estimate (GPT-4o-mini baseline: $0.15/1M input, $0.60/1M output)
+        self.cost_estimate += (
             (prompt_tokens * 0.15 / 1_000_000)
             + (completion_tokens * 0.60 / 1_000_000)
         )

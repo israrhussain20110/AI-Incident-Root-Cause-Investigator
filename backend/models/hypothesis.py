@@ -38,6 +38,15 @@ class RootCauseHypothesis(Base):
     suggested_fix: Mapped[str | None] = mapped_column(Text, nullable=True)
     auto_fix_snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # Human-in-the-loop feedback
+    feedback_status: Mapped[str | None] = mapped_column(
+        String(30), nullable=True  # confirmed | incorrect | false_positive
+    )
+    feedback_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feedback_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     # Confidence source
     confidence_source: Mapped[str] = mapped_column(
         String(20), default="rule-based"  # "rule-based" | "ai-enhanced"

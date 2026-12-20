@@ -5,6 +5,7 @@ Designed for easy swap to Qdrant, pgvector, or Weaviate.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
@@ -80,7 +81,8 @@ class ChromaVectorStore(VectorStoreInterface):
         metadatas: list[dict[str, Any]],
     ) -> None:
         coll = self._get_collection(collection)
-        coll.upsert(
+        await asyncio.to_thread(
+            coll.upsert,
             ids=ids,
             documents=documents,
             embeddings=embeddings,
@@ -104,7 +106,7 @@ class ChromaVectorStore(VectorStoreInterface):
             kwargs["where"] = where
 
         try:
-            results = coll.query(**kwargs)
+            results = await asyncio.to_thread(coll.query, **kwargs)
         except Exception as e:
             logger.warning("chroma_query_failed", collection=collection, error=str(e))
             return []
@@ -136,14 +138,65 @@ class ChromaVectorStore(VectorStoreInterface):
             return False
 
 
+# ── Graceful fallback when ChromaDB is unavailable locally ──────────────
+
+class InMemoryVectorStore(VectorStoreInterface):
+    """Minimal fallback store used when chromadb is not installed in local dev."""
+
+    def __init__(self) -> None:
+        self._docs: dict[str, dict[str, dict[str, Any]]] = {}
+
+    async def add_documents(
+        self,
+        collection: str,
+        ids: list[str],
+        documents: list[str],
+        embeddings: list[list[float]],
+        metadatas: list[dict[str, Any]],
+    ) -> None:
+        bucket = self._docs.setdefault(collection, {})
+        for doc_id, doc, meta in zip(ids, documents, metadatas):
+            bucket[doc_id] = {"id": doc_id, "document": doc, "metadata": meta, "distance": 0.0}
+
+    async def query_similar(
+        self,
+        collection: str,
+        query_embedding: list[float],
+        top_k: int = 5,
+        where: Optional[dict] = None,
+    ) -> list[dict[str, Any]]:
+        bucket = self._docs.get(collection, {})
+        items = list(bucket.values())
+        if where:
+            for k, v in where.items():
+                if isinstance(v, dict) and "$ne" in v:
+                    items = [it for it in items if it.get("metadata", {}).get(k) != v["$ne"]]
+                else:
+                    items = [it for it in items if it.get("metadata", {}).get(k) == v]
+        return items[:top_k]
+
+    async def delete_by_incident(self, incident_id: str) -> None:
+        for bucket in self._docs.values():
+            to_del = [k for k, v in bucket.items() if v.get("metadata", {}).get("incident_id") == incident_id]
+            for k in to_del:
+                del bucket[k]
+
+    async def health_check(self) -> bool:
+        return True
+
+
 # ── Singleton factory ────────────────────────────────────────────────────
 
 _store: Optional[VectorStoreInterface] = None
 
 
 def get_vector_store() -> VectorStoreInterface:
-    """Get the configured vector store singleton."""
+    """Get the configured vector store singleton (falls back if chromadb is missing)."""
     global _store
     if _store is None:
-        _store = ChromaVectorStore()
+        try:
+            _store = ChromaVectorStore()
+        except ImportError:
+            logger.warning("chromadb_not_installed_using_in_memory_fallback")
+            _store = InMemoryVectorStore()
     return _store

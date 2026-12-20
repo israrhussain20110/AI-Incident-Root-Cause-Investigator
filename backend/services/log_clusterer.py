@@ -5,6 +5,7 @@ Uses TF-IDF vectors and cosine similarity for within-window grouping.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.log_entry import LogEntry
 
 logger = structlog.get_logger()
+
+
+_TEMPLATE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<UUID>"),
+    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"), "<IP>"),
+    (re.compile(r"\b0x[0-9a-fA-F]+\b"), "<HEX>"),
+    (re.compile(r"\b[0-9a-fA-F]{12,}\b"), "<HASH>"),
+    (re.compile(r"\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|%)\b"), "<METRIC>"),
+    (re.compile(r"\b\d{3,}\b"), "<NUM>"),
+]
+
+
+def normalize_log_template(text: str) -> str:
+    """Drain3-style template normalization so dynamic values cluster together."""
+    out = text
+    for pat, token in _TEMPLATE_PATTERNS:
+        out = pat.sub(token, out)
+    return out
 
 
 class LogCluster:
@@ -144,13 +163,14 @@ class LogClusterer:
 
         windows: list[list[LogEntry]] = []
         current_window: list[LogEntry] = [timestamped[0]]
-        window_start = timestamped[0].timestamp
+        window_start = self._ensure_aware(timestamped[0].timestamp)
 
         for entry in timestamped[1:]:
-            if (entry.timestamp - window_start).total_seconds() > self.window_seconds:
+            entry_ts = self._ensure_aware(entry.timestamp)
+            if (entry_ts - window_start).total_seconds() > self.window_seconds:
                 windows.append(current_window)
                 current_window = [entry]
-                window_start = entry.timestamp
+                window_start = entry_ts
             else:
                 current_window.append(entry)
 
@@ -178,7 +198,10 @@ class LogClusterer:
                 cluster.add_entry(e)
             return [cluster]
 
-        messages = [e.parsed_message or e.raw_text for e in entries]
+        messages = [
+            normalize_log_template(e.parsed_message or e.raw_text)
+            for e in entries
+        ]
 
         try:
             from sklearn.feature_extraction.text import TfidfVectorizer
@@ -218,3 +241,10 @@ class LogClusterer:
             clusters.append(cluster)
 
         return clusters
+
+    @staticmethod
+    def _ensure_aware(dt: datetime) -> datetime:
+        """Normalize naive datetimes (e.g. from SQLite) to UTC-aware."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
