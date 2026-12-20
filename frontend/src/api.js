@@ -1,5 +1,5 @@
 /**
- * API service — all backend communication in one place.
+ * API service: all backend communication in one place.
  */
 
 const BASE = '/api/v1';

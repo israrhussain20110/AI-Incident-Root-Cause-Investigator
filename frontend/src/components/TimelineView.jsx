@@ -1,28 +1,38 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
+
+function severityChip(severity) {
+    const s = (severity || '').toUpperCase();
+    if (s === 'CRITICAL' || s === 'FATAL' || s === 'ERROR') return 'chip chip-critical';
+    if (s === 'WARNING' || s === 'WARN') return 'chip chip-warn';
+    return 'chip';
+}
 
 export default function TimelineView({ incidentId }) {
     const [events, setEvents] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
     const [typeFilter, setTypeFilter] = useState('all');
     const [severityFilter, setSeverityFilter] = useState('all');
     const [highlightId, setHighlightId] = useState(null);
     const [clusterLogs, setClusterLogs] = useState({});
+    const [clusterError, setClusterError] = useState({});
     const [loadingCluster, setLoadingCluster] = useState({});
 
-    useEffect(() => {
-        (async () => {
-            setLoading(true);
-            try {
-                const data = await api.getTimeline(incidentId);
-                setEvents(data);
-            } catch (e) {
-                console.error(e);
-            } finally {
-                setLoading(false);
-            }
-        })();
+    const load = useCallback(async () => {
+        setLoading(true);
+        setError('');
+        try {
+            const data = await api.getTimeline(incidentId);
+            setEvents(data);
+        } catch (e) {
+            setError(e.message || 'Failed to load timeline.');
+        } finally {
+            setLoading(false);
+        }
     }, [incidentId]);
+
+    useEffect(() => { load(); }, [load]);
 
     const toggleClusterLogs = async (clusterId) => {
         if (clusterLogs[clusterId]) {
@@ -34,11 +44,12 @@ export default function TimelineView({ incidentId }) {
             return;
         }
         setLoadingCluster((prev) => ({ ...prev, [clusterId]: true }));
+        setClusterError((prev) => ({ ...prev, [clusterId]: '' }));
         try {
             const logs = await api.listLogs(incidentId, { cluster_id: clusterId, limit: 50 });
             setClusterLogs((prev) => ({ ...prev, [clusterId]: logs }));
         } catch (e) {
-            console.error(e);
+            setClusterError((prev) => ({ ...prev, [clusterId]: e.message || 'Failed to load raw logs.' }));
         } finally {
             setLoadingCluster((prev) => ({ ...prev, [clusterId]: false }));
         }
@@ -53,14 +64,32 @@ export default function TimelineView({ incidentId }) {
         setTimeout(() => setHighlightId((cur) => (cur === targetId ? null : cur)), 2500);
     };
 
-    if (loading) return <div className="empty-state"><div className="spinner" style={{ margin: '0 auto' }} /></div>;
+    if (loading) {
+        return (
+            <div className="state-panel" role="status" aria-live="polite">
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                    <span className="spinner" aria-hidden="true" />
+                    <span>Loading timeline events...</span>
+                </div>
+            </div>
+        );
+    }
+
+    if (error) {
+        return (
+            <div className="state-panel" role="alert">
+                <h3>Could not load timeline</h3>
+                <p>{error}</p>
+                <button type="button" className="btn btn-secondary" onClick={load}>Retry</button>
+            </div>
+        );
+    }
 
     if (events.length === 0) {
         return (
-            <div className="empty-state">
-                <div className="icon">📊</div>
-                <h3>No timeline data</h3>
-                <p>Ingest logs, commits, or alerts to see the event timeline.</p>
+            <div className="state-panel">
+                <h3>No timeline events yet</h3>
+                <p>Open the Ingest data tab to add logs, Git commits, or monitoring alerts.</p>
             </div>
         );
     }
@@ -85,126 +114,125 @@ export default function TimelineView({ incidentId }) {
 
     return (
         <div>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap', alignItems: 'center' }}>
-                {['all', 'logs', 'commit', 'alert'].map((t) => (
+            <div className="toolbar" role="region" aria-label="Filter timeline events">
+                {[
+                    { id: 'all', label: 'All events' },
+                    { id: 'logs', label: 'Logs' },
+                    { id: 'commit', label: 'Commits' },
+                    { id: 'alert', label: 'Alerts' },
+                ].map((t) => (
                     <button
-                        key={t}
-                        className={`btn btn-sm ${typeFilter === t ? 'btn-primary' : 'btn-secondary'}`}
-                        onClick={() => setTypeFilter(t)}
+                        key={t.id}
+                        type="button"
+                        className={`btn btn-sm ${typeFilter === t.id ? 'btn-active' : 'btn-secondary'}`}
+                        aria-pressed={typeFilter === t.id}
+                        onClick={() => setTypeFilter(t.id)}
                     >
-                        {t === 'all' ? 'All Events' : t === 'logs' ? '📄 Logs' : t === 'commit' ? '📦 Commits' : '🔔 Alerts'}
+                        {t.label}
                     </button>
                 ))}
+
+                <label htmlFor="timeline-severity-filter" className="sr-only">Filter timeline by severity</label>
                 <select
+                    id="timeline-severity-filter"
                     className="select"
-                    style={{ width: 150, marginLeft: 'auto' }}
+                    style={{ width: 170, marginLeft: 'auto' }}
                     value={severityFilter}
                     onChange={(e) => setSeverityFilter(e.target.value)}
                 >
-                    <option value="all">All Severity</option>
-                    <option value="error">Errors / Critical</option>
+                    <option value="all">All severities</option>
+                    <option value="error">Errors and critical</option>
                     <option value="warn">Warnings</option>
                 </select>
             </div>
 
-            <div className="timeline">
-                {filtered.map((evt, i) => {
-                    const dateStr = fmtDate(evt.timestamp);
-                    const showDate = dateStr !== lastDate;
-                    lastDate = dateStr;
-                    const isHighlighted = highlightId === evt.id;
+            {filtered.length === 0 ? (
+                <div className="state-panel">
+                    <h3>No events match the active filter</h3>
+                    <p>Reset the event type or severity filter to view all {events.length} timeline events.</p>
+                    <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => { setTypeFilter('all'); setSeverityFilter('all'); }}
+                    >
+                        Reset filters
+                    </button>
+                </div>
+            ) : (
+                <div className="timeline">
+                    {filtered.map((evt, i) => {
+                        const dateStr = fmtDate(evt.timestamp);
+                        const showDate = dateStr !== lastDate;
+                        lastDate = dateStr;
+                        const isHighlighted = highlightId === evt.id;
 
-                    return (
-                        <div key={evt.id || i} id={`timeline-evt-${evt.id}`}>
-                            {showDate && (
-                                <div style={{
-                                    fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600,
-                                    marginBottom: 8, marginLeft: -32, padding: '4px 0',
-                                }}>
-                                    {dateStr}
-                                </div>
-                            )}
-                            <div
-                                className={`timeline-event type-${evt.event_type} ${evt.correlation_id ? 'correlated' : ''}`}
-                                style={{
-                                    animationDelay: `${Math.min(i * 0.05, 0.5)}s`,
-                                    outline: isHighlighted ? '2px solid var(--accent)' : 'none',
-                                }}
-                            >
-                                <div className="event-header" style={{ flexWrap: 'wrap' }}>
-                                    <span className="event-time">{fmtTime(evt.timestamp)}</span>
-                                    <span className={`event-type-badge ${evt.event_type}`}>
-                                        {evt.event_type.replace('_', ' ')}
-                                    </span>
-                                    {evt.severity && (
-                                        <span className={`badge badge-${evt.severity === 'critical' || evt.severity === 'FATAL' || evt.severity === 'CRITICAL' ? 'p1'
-                                                : evt.severity === 'ERROR' ? 'p1'
-                                                    : evt.severity === 'warning' || evt.severity === 'WARN' ? 'p2'
-                                                        : 'p4'
-                                            }`} style={{ fontSize: '0.65rem' }}>
-                                            {evt.severity}
+                        return (
+                            <div key={evt.id || i} id={`timeline-evt-${evt.id}`}>
+                                {showDate && <div className="timeline-date">{dateStr}</div>}
+                                <article
+                                    className={`timeline-event ${evt.correlation_id ? 'correlated' : ''} ${isHighlighted ? 'highlighted' : ''}`}
+                                >
+                                    <div className="event-header">
+                                        <span className="event-time">{fmtTime(evt.timestamp)}</span>
+                                        <span className="chip">{evt.event_type.replace('_', ' ')}</span>
+                                        {evt.severity && (
+                                            <span className={severityChip(evt.severity)}>{evt.severity}</span>
+                                        )}
+                                        {evt.metadata?.burst_factor >= 2 && (
+                                            <span className="chip chip-warn tabular">
+                                                Burst {evt.metadata.burst_factor}x
+                                            </span>
+                                        )}
+                                        {evt.correlation_id && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-secondary btn-sm"
+                                                style={{ marginLeft: 'auto' }}
+                                                onClick={() => jumpToEvent(evt.correlation_id)}
+                                            >
+                                                View correlated event
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div style={{ fontWeight: 600, fontSize: '0.92rem', marginBottom: 4 }}>
+                                        {evt.title}
+                                    </div>
+                                    <div className="event-body">{evt.description}</div>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, gap: 12, flexWrap: 'wrap' }}>
+                                        <span className="mono" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                                            {evt.source ? `Source: ${evt.source}` : ''}
                                         </span>
+                                        {evt.event_type === 'log_cluster' && (
+                                            <button
+                                                type="button"
+                                                className="btn btn-secondary btn-sm"
+                                                aria-expanded={Boolean(clusterLogs[evt.id])}
+                                                onClick={() => toggleClusterLogs(evt.id)}
+                                            >
+                                                {loadingCluster[evt.id]
+                                                    ? 'Loading logs...'
+                                                    : clusterLogs[evt.id]
+                                                        ? 'Hide raw logs'
+                                                        : 'Inspect raw logs'}
+                                            </button>
+                                        )}
+                                    </div>
+                                    {clusterError[evt.id] && (
+                                        <div className="banner banner-error" role="alert" style={{ marginTop: 10 }}>
+                                            {clusterError[evt.id]}
+                                        </div>
                                     )}
-                                    {evt.metadata?.burst_factor >= 2 && (
-                                        <span style={{ fontSize: '0.7rem', color: 'var(--p2)' }}>
-                                            🔥 {evt.metadata.burst_factor}x burst
-                                        </span>
+                                    {clusterLogs[evt.id] && (
+                                        <pre className="code-block" style={{ marginTop: 10, maxHeight: 220 }}>
+                                            {clusterLogs[evt.id].map((l) => l.raw_text).join('\n')}
+                                        </pre>
                                     )}
-                                    {evt.correlation_id && (
-                                        <button
-                                            className="btn btn-secondary btn-sm"
-                                            style={{ fontSize: '0.68rem', padding: '2px 8px', marginLeft: 'auto' }}
-                                            onClick={() => jumpToEvent(evt.correlation_id)}
-                                        >
-                                            ⚡ Jump to correlated
-                                        </button>
-                                    )}
-                                </div>
-                                <div style={{ fontWeight: 500, fontSize: '0.9rem', marginBottom: 4 }}>
-                                    {evt.title}
-                                </div>
-                                <div className="event-body">{evt.description}</div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-                                    {evt.source && (
-                                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                            Source: {evt.source}
-                                        </span>
-                                    )}
-                                    {evt.event_type === 'log_cluster' && (
-                                        <button
-                                            className="btn btn-secondary btn-sm"
-                                            style={{ fontSize: '0.72rem', padding: '3px 10px' }}
-                                            onClick={() => toggleClusterLogs(evt.id)}
-                                        >
-                                            {loadingCluster[evt.id]
-                                                ? 'Loading...'
-                                                : clusterLogs[evt.id]
-                                                    ? 'Hide raw logs'
-                                                    : 'Inspect raw logs'}
-                                        </button>
-                                    )}
-                                </div>
-                                {clusterLogs[evt.id] && (
-                                    <pre style={{
-                                        marginTop: 10,
-                                        background: '#111827',
-                                        color: '#D1D5DB',
-                                        padding: 10,
-                                        borderRadius: 6,
-                                        fontSize: '0.74rem',
-                                        maxHeight: 220,
-                                        overflowY: 'auto',
-                                        border: '1px solid #374151',
-                                        whiteSpace: 'pre-wrap',
-                                    }}>
-                                        {clusterLogs[evt.id].map((l) => l.raw_text).join('\n')}
-                                    </pre>
-                                )}
+                                </article>
                             </div>
-                        </div>
-                    );
-                })}
-            </div>
+                        );
+                    })}
+                </div>
+            )}
         </div>
     );
 }
